@@ -3,26 +3,27 @@ import { ShieldCheck, Heart } from 'lucide-react';
 
 export default function PhilosophySection({ title, content }) {
   return (
-    <section style={{ padding: '80px 0', backgroundColor: 'transparent' }} aria-labelledby="philosophy-heading">
+    <section style={{ padding: '72px 0', backgroundColor: 'var(--bg-sand)' }} aria-labelledby="philosophy-heading">
       <div className="container">
-        <div style={{ textAlign: 'center', maxWidth: '640px', margin: '0 auto 48px' }}>
-          <p style={{ fontSize: '0.8125rem', textTransform: 'uppercase', letterSpacing: '0.1em', color: '#C8822A', fontWeight: 600, marginBottom: '6px' }}>
+        <div style={{ textAlign: 'center', maxWidth: '620px', margin: '0 auto 44px' }}>
+          <p style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.14em', color: '#C5892F', fontWeight: 600, marginBottom: '8px' }}>
             Our Sacred Ethos
           </p>
-          <h2 id="philosophy-heading" className="heading-display" style={{ fontSize: '2.25rem' }}>
+          <h2 id="philosophy-heading" className="heading-display" style={{ fontSize: 'clamp(1.85rem, 3vw, 2.4rem)', fontWeight: 600 }}>
             {title || 'Our Sacred Commitment to Purity & Gau Seva'}
           </h2>
         </div>
 
-        <div className="grid-2">
+        <div className="storefront-philosophy-grid">
           {/* Card 1: Purity */}
           <div
+            className="storefront-philosophy-card"
             style={{
-              backgroundColor: '#FFF',
-              padding: '36px',
-              borderRadius: '12px',
-              border: '1px solid #EAE3D6',
-              boxShadow: 'var(--shadow-sm)',
+              backgroundColor: '#FFFDF9',
+              padding: '34px',
+              borderRadius: '16px',
+              border: '1px solid #EAE0D0',
+              boxShadow: '0 1px 4px rgba(30, 25, 21, 0.03)',
             }}
           >
             <div
@@ -53,12 +54,13 @@ export default function PhilosophySection({ title, content }) {
 
           {/* Card 2: Gau Seva */}
           <div
+            className="storefront-philosophy-card"
             style={{
-              backgroundColor: '#FFF',
-              padding: '36px',
-              borderRadius: '12px',
-              border: '1px solid #EAE3D6',
-              boxShadow: 'var(--shadow-sm)',
+              backgroundColor: '#FFFDF9',
+              padding: '34px',
+              borderRadius: '16px',
+              border: '1px solid #EAE0D0',
+              boxShadow: '0 1px 4px rgba(30, 25, 21, 0.03)',
             }}
           >
             <div

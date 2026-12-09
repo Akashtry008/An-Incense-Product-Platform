@@ -3,6 +3,7 @@ import Link from '@/components/common/Link';
 import { useNavigate } from 'react-router-dom';
 import { useCart } from '@/context/CartContext';
 import { useToast } from '@/context/ToastContext';
+import { useAuth } from '@/context/AuthContext';
 import { formatPrice } from '@/lib/utils';
 import { db } from '@/lib/db';
 import { ShieldCheck, Lock, CheckCircle2, ArrowRight } from 'lucide-react';
@@ -18,8 +19,9 @@ const INDIAN_STATES = [
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
-  const { cart, totals, refreshCart } = useCart();
+  const { cart, totals, refreshCart, cartNote, setCartNote } = useCart();
   const { showToast, showAlert } = useToast();
+  const { user: authUser, openAuthModal } = useAuth();
 
   const [step, setStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -37,7 +39,7 @@ export default function CheckoutPage() {
     state: 'Uttar Pradesh',
     postalCode: '',
     paymentMethod: 'RAZORPAY_UPI',
-    notes: '',
+    notes: cartNote || '',
   });
 
   // Verify Devotee Authentication on mount
@@ -65,16 +67,16 @@ export default function CheckoutPage() {
             return;
           }
         }
-        // Devotee must be logged in before opening checkout
-        navigate('/account/login?redirect=/checkout');
+        // Open in-site AuthModal if not signed in
+        openAuthModal({ mode: 'phone', redirectTo: '/checkout' });
       } catch (e) {
-        navigate('/account/login?redirect=/checkout');
+        openAuthModal({ mode: 'phone', redirectTo: '/checkout' });
       } finally {
         setIsCheckingAuth(false);
       }
     }
     checkAuth();
-  }, [navigate]);
+  }, [authUser, openAuthModal]);
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -96,15 +98,7 @@ export default function CheckoutPage() {
 
   const ensureAuthenticated = () => {
     if (!currentUser) {
-      showAlert({
-        title: 'Devotee Sign-In Required',
-        message: 'To place a sacred order on VedaPavitra, you must first log in with your registered devotee account. If you have not registered yet, please create an account.',
-        type: 'warning',
-        confirmText: 'Sign In Now',
-        cancelText: 'Create Account',
-        onConfirm: () => navigate('/account/login?redirect=/checkout'),
-        onCancel: () => navigate('/account/register?redirect=/checkout'),
-      });
+      openAuthModal({ mode: 'phone', redirectTo: '/checkout' });
       return false;
     }
     return true;
@@ -210,6 +204,7 @@ export default function CheckoutPage() {
       }
 
       if (orderNumber) {
+        setCartNote('');
         await refreshCart();
         showToast('Sacred order placed successfully!', 'success');
         navigate(`/checkout/confirmation/${orderNumber}`);
@@ -346,20 +341,14 @@ export default function CheckoutPage() {
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
-                  <Link
-                    href="/account/login?redirect=/checkout"
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal({ mode: 'phone', redirectTo: '/checkout' })}
                     className="btn btn-primary"
                     style={{ padding: '6px 14px', fontSize: '0.78rem' }}
                   >
-                    Log In
-                  </Link>
-                  <Link
-                    href="/account/register?redirect=/checkout"
-                    className="btn btn-secondary"
-                    style={{ padding: '6px 14px', fontSize: '0.78rem' }}
-                  >
-                    Register
-                  </Link>
+                    Log In / Register
+                  </button>
                 </div>
               </div>
             ) : null}

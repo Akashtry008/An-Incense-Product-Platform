@@ -15,18 +15,22 @@ import {
   Edit3,
   Save,
   ShoppingBag,
+  RefreshCw,
 } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import { useWishlist } from '@/context/WishlistContext';
+import { useAuth } from '@/context/AuthContext';
 
 export default function AccountDashboardPage() {
   const navigate = useNavigate();
   const { showToast, showAlert } = useToast();
   const { wishlistIds } = useWishlist();
+  const { user: authUser, openAuthModal, logout } = useAuth();
 
   const [isLoading, setIsLoading] = useState(true);
   const [user, setUser] = useState(null);
   const [orders, setOrders] = useState([]);
+  const [subscriptions, setSubscriptions] = useState([]);
   const [activities, setActivities] = useState([]);
 
   // Address edit state
@@ -51,8 +55,7 @@ export default function AccountDashboardPage() {
         const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
         const res = await fetch('/api/auth/me', { headers });
         if (!res.ok) {
-          // Strictly redirect if not logged in
-          if (isMounted) navigate('/account/login');
+          if (isMounted) openAuthModal({ mode: 'phone', redirectTo: '/account' });
           return;
         }
         const data = await res.json();
@@ -63,11 +66,18 @@ export default function AccountDashboardPage() {
           if (data.user.shippingAddress) {
             setAddressForm(data.user.shippingAddress);
           }
+          try {
+            const subRes = await fetch('/api/subscriptions', { headers });
+            if (subRes.ok) {
+              const subData = await subRes.json();
+              if (subData.success) setSubscriptions(subData.subscriptions || []);
+            }
+          } catch {}
         } else if (isMounted) {
-          navigate('/account/login');
+          openAuthModal({ mode: 'phone', redirectTo: '/account' });
         }
       } catch (err) {
-        if (isMounted) navigate('/account/login');
+        if (isMounted) openAuthModal({ mode: 'phone', redirectTo: '/account' });
       } finally {
         if (isMounted) setIsLoading(false);
       }
@@ -76,7 +86,30 @@ export default function AccountDashboardPage() {
     return () => {
       isMounted = false;
     };
-  }, [navigate]);
+  }, [authUser, openAuthModal]);
+
+  const handleUpdateSubscription = async (subId, patch) => {
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+      const res = await fetch(`/api/subscriptions/${subId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSubscriptions((prev) => prev.map((s) => (s.id === subId ? data.subscription : s)));
+        showToast('Refill subscription updated!', 'success');
+      } else {
+        showToast(data.detail || 'Could not update subscription', 'error');
+      }
+    } catch {
+      showToast('Failed to update subscription', 'error');
+    }
+  };
 
   const handleSignOut = () => {
     showAlert({
@@ -86,11 +119,9 @@ export default function AccountDashboardPage() {
       confirmText: 'Sign Out',
       cancelText: 'Stay Logged In',
       onConfirm: async () => {
-        try {
-          await fetch('/api/auth/logout', { method: 'POST' });
-        } catch (e) {}
+        await logout();
         showToast('You have been safely signed out.', 'info');
-        navigate('/account/login');
+        navigate('/');
       },
     });
   };
@@ -129,7 +160,28 @@ export default function AccountDashboardPage() {
     );
   }
 
-  if (!user) return null;
+  if (!user) {
+    return (
+      <div style={{ padding: '72px 20px', textAlign: 'center', minHeight: '60vh', backgroundColor: '#FBF9F5' }}>
+        <div style={{ maxWidth: '460px', margin: '0 auto', backgroundColor: '#FFF', border: '1px solid #EAE0D0', borderRadius: '16px', padding: '36px 28px' }}>
+          <h2 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.75rem', margin: '0 0 8px', color: '#1E1915' }}>
+            Sign In to View Your Account
+          </h2>
+          <p style={{ color: '#6E655E', fontSize: '0.9rem', marginBottom: '22px' }}>
+            Access your orders, saved addresses, and wishlist directly on the storefront.
+          </p>
+          <button
+            type="button"
+            onClick={() => openAuthModal({ mode: 'phone', redirectTo: '/account' })}
+            className="btn-primary"
+            style={{ padding: '11px 28px' }}
+          >
+            Sign In / Register
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ padding: '36px 0 80px', backgroundColor: '#FAF7F2' }}>
@@ -153,13 +205,24 @@ export default function AccountDashboardPage() {
             </p>
           </div>
 
-          <button
-            onClick={handleSignOut}
-            className="btn btn-secondary"
-            style={{ padding: '8px 18px', fontSize: '0.8125rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-          >
-            <LogOut size={15} /> Sign Out
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            {(user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') && (
+              <Link
+                href="/admin"
+                className="btn btn-primary"
+                style={{ padding: '8px 18px', fontSize: '0.8125rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <ShieldCheck size={15} /> Open Admin Console <ArrowRight size={14} />
+              </Link>
+            )}
+            <button
+              onClick={handleSignOut}
+              className="btn btn-secondary"
+              style={{ padding: '8px 18px', fontSize: '0.8125rem', display: 'flex', alignItems: 'center', gap: '6px' }}
+            >
+              <LogOut size={15} /> Sign Out
+            </button>
+          </div>
         </div>
 
         {/* Dashboard Navigation Cards */}
@@ -496,6 +559,122 @@ export default function AccountDashboardPage() {
               </div>
             )}
           </div>
+        </div>
+
+        {/* My Sacred Refill Subscriptions (Subscribe & Save 15%) */}
+        <div
+          style={{
+            backgroundColor: '#FFF',
+            border: '1px solid #EAE3D6',
+            borderRadius: '14px',
+            padding: '24px 28px',
+            marginBottom: '24px',
+            boxShadow: 'var(--shadow-card-classic)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <RefreshCw size={18} color="#1E5E3A" />
+              <h3 style={{ fontFamily: 'Georgia, serif', fontSize: '1.15rem', margin: 0, color: '#1C1917' }}>
+                My Sacred Refill Subscriptions (Save 15%)
+              </h3>
+            </div>
+            <Link href="/collections" style={{ fontSize: '0.8rem', color: '#C8822A', fontWeight: 600 }}>
+              Add New Refill Pack
+            </Link>
+          </div>
+
+          {subscriptions.length === 0 ? (
+            <p style={{ color: '#6B635B', fontSize: '0.86rem', margin: 0 }}>
+              No active auto-refill plans yet. Choose <strong>Subscribe &amp; Save 15%</strong> on any product page for effortless monthly pooja refills!
+            </p>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 290px), 1fr))', gap: '12px' }}>
+              {subscriptions.map((sub) => (
+                <div
+                  key={sub.id}
+                  style={{
+                    backgroundColor: '#FAF7F2',
+                    border: '1px solid #E5DCCB',
+                    borderRadius: '10px',
+                    padding: '14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    {sub.image && (
+                      <img src={sub.image} alt={sub.title} style={{ width: '48px', height: '48px', borderRadius: '8px', objectFit: 'cover' }} />
+                    )}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#1C1917' }}>{sub.title}</div>
+                      <div style={{ fontSize: '0.76rem', color: '#6B635B' }}>
+                        Every {sub.cadenceDays} days • ₹{sub.price} (15% Off)
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: '0.68rem',
+                        fontWeight: 700,
+                        padding: '3px 8px',
+                        borderRadius: '999px',
+                        backgroundColor: sub.status === 'ACTIVE' ? '#DCFCE7' : sub.status === 'PAUSED' ? '#FEF3C7' : '#FEE2E2',
+                        color: sub.status === 'ACTIVE' ? '#166534' : sub.status === 'PAUSED' ? '#92400E' : '#991B1B',
+                      }}
+                    >
+                      {sub.status}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px dashed #DFD4C4' }}>
+                    <select
+                      value={sub.cadenceDays}
+                      disabled={sub.status === 'CANCELLED'}
+                      onChange={(e) => handleUpdateSubscription(sub.id, { cadenceDays: Number(e.target.value) })}
+                      style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #D6CEBE', fontSize: '0.75rem', backgroundColor: '#FFF' }}
+                    >
+                      <option value={15}>Every 15 Days</option>
+                      <option value={30}>Every 30 Days</option>
+                      <option value={60}>Every 60 Days</option>
+                    </select>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      {sub.status === 'ACTIVE' && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateSubscription(sub.id, { status: 'PAUSED' })}
+                          className="btn btn-secondary"
+                          style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                        >
+                          Pause
+                        </button>
+                      )}
+                      {sub.status === 'PAUSED' && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateSubscription(sub.id, { status: 'ACTIVE' })}
+                          className="btn btn-primary"
+                          style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                        >
+                          Resume
+                        </button>
+                      )}
+                      {sub.status !== 'CANCELLED' && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateSubscription(sub.id, { status: 'CANCELLED' })}
+                          style={{ padding: '4px 10px', fontSize: '0.74rem', borderRadius: '6px', border: '1px solid #FCA5A5', backgroundColor: '#FEF2F2', color: '#DC2626', cursor: 'pointer' }}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Devotee Platform Activity Log */}

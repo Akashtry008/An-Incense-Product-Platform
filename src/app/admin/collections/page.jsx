@@ -6,7 +6,7 @@ import { db } from '@/lib/db';
 import ImageUploadField from '@/components/admin/ImageUploadField';
 
 export default function AdminCollectionsPage() {
-  const { showToast } = useToast();
+  const { showToast, showAlert } = useToast();
   const [collections, setCollections] = useState([]);
   const [isCreating, setIsCreating] = useState(false);
   const [editingCollection, setEditingCollection] = useState(null);
@@ -108,20 +108,27 @@ export default function AdminCollectionsPage() {
     }
   };
 
-  const handleDeleteCollection = async (colId, title) => {
-    if (!window.confirm(`Are you sure you want to delete collection "${title}"?`)) return;
+  const handleDeleteCollection = (colId, title) => {
+    showAlert({
+      title: 'Delete Collection',
+      message: `Are you sure you want to delete collection "${title}"?`,
+      type: 'danger',
+      confirmText: 'Delete Collection',
+      cancelText: 'Cancel',
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`/api/admin/collections/${colId}`, {
+            method: 'DELETE',
+          });
+          if (!res.ok) throw new Error('Failed to delete collection');
 
-    try {
-      const res = await fetch(`/api/admin/collections/${colId}`, {
-        method: 'DELETE',
-      });
-      if (!res.ok) throw new Error('Failed to delete collection');
-
-      setCollections((prev) => prev.filter((c) => c.id !== colId && c.slug !== colId));
-      showToast?.(`"${title}" deleted successfully`, 'success');
-    } catch (err) {
-      showToast?.(err.message || 'Error deleting collection', 'error');
-    }
+          setCollections((prev) => prev.filter((c) => c.id !== colId && c.slug !== colId));
+          showToast?.(`"${title}" deleted successfully`, 'success');
+        } catch (err) {
+          showToast?.(err.message || 'Error deleting collection', 'error');
+        }
+      },
+    });
   };
 
   return (
@@ -209,7 +216,7 @@ export default function AdminCollectionsPage() {
             Create New Spiritual Collection
           </h2>
           <form onSubmit={handleCreateCollection} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+            <div className="admin-form-grid-2">
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
                   Collection Title *
@@ -255,7 +262,7 @@ export default function AdminCollectionsPage() {
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+            <div className="admin-form-grid-2">
               <div>
                 <ImageUploadField
                   label="Collection Card Thumbnail"
@@ -343,7 +350,7 @@ export default function AdminCollectionsPage() {
             </div>
 
             <form onSubmit={handleSaveEditCollection} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+              <div className="admin-form-grid-2">
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
                     Collection Title *
@@ -383,7 +390,7 @@ export default function AdminCollectionsPage() {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+              <div className="admin-form-grid-2">
                 <div>
                   <ImageUploadField
                     label="Collection Card Thumbnail"

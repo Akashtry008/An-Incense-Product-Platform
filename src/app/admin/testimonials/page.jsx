@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Star, Plus, Edit2, Trash2, Save, X, CheckCircle2, ShieldCheck, MapPin } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
+import ImageUploadField from '@/components/admin/ImageUploadField';
 
 export default function AdminTestimonialsPage() {
   const { showToast, showAlert } = useToast();
@@ -17,6 +18,8 @@ export default function AdminTestimonialsPage() {
     title: '',
     content: '',
     productName: 'Royal Mysore Sandalwood Bambooless Incense',
+    imageUrl: '',
+    avatar: '',
     verifiedBuyer: true,
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -49,6 +52,8 @@ export default function AdminTestimonialsPage() {
       title: '',
       content: '',
       productName: 'Royal Mysore Sandalwood Bambooless Incense',
+      imageUrl: '',
+      avatar: '',
       verifiedBuyer: true,
     });
     setIsModalOpen(true);
@@ -63,6 +68,8 @@ export default function AdminTestimonialsPage() {
       title: rev.title || '',
       content: rev.content || '',
       productName: rev.productName || 'Royal Mysore Sandalwood Bambooless Incense',
+      imageUrl: rev.imageUrl || '',
+      avatar: rev.avatar || '',
       verifiedBuyer: rev.verifiedBuyer !== false,
     });
     setIsModalOpen(true);
@@ -213,6 +220,21 @@ export default function AdminTestimonialsPage() {
                   {rev.title || 'Sacred Experience'}
                 </h3>
 
+                {rev.imageUrl && (
+                  <img
+                    src={rev.imageUrl}
+                    alt={rev.title || rev.author}
+                    style={{
+                      width: '100%',
+                      height: '130px',
+                      objectFit: 'cover',
+                      borderRadius: '8px',
+                      marginBottom: '10px',
+                      border: '1px solid #EAE3D6',
+                    }}
+                  />
+                )}
+
                 <p style={{ color: '#57534E', fontSize: '0.85rem', lineHeight: 1.6, margin: '0 0 14px', fontStyle: 'italic' }}>
                   "{rev.content}"
                 </p>
@@ -327,8 +349,8 @@ export default function AdminTestimonialsPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <form onSubmit={handleSubmit} style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '14px', maxHeight: '80vh', overflowY: 'auto' }}>
+              <div className="admin-form-grid-2">
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1C1917', marginBottom: '4px' }}>
                     Author Name *
@@ -356,7 +378,7 @@ export default function AdminTestimonialsPage() {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="admin-form-grid-2">
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1C1917', marginBottom: '4px' }}>
                     Rating (Stars)
@@ -409,6 +431,27 @@ export default function AdminTestimonialsPage() {
                   value={formData.content}
                   onChange={(e) => setFormData({ ...formData, content: e.target.value })}
                   style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #D6CEBE', fontSize: '0.85rem', resize: 'vertical' }}
+                />
+              </div>
+
+              <div className="admin-form-grid-2">
+                <ImageUploadField
+                  label="Review / Customer Photo"
+                  recommendedWidth={800}
+                  recommendedHeight={600}
+                  aspectRatioText="4:3 Landscape"
+                  value={formData.imageUrl}
+                  onChange={(url) => setFormData({ ...formData, imageUrl: url })}
+                  previewHeight={90}
+                />
+                <ImageUploadField
+                  label="Reviewer Avatar (Optional)"
+                  recommendedWidth={300}
+                  recommendedHeight={300}
+                  aspectRatioText="1:1 Square"
+                  value={formData.avatar}
+                  onChange={(url) => setFormData({ ...formData, avatar: url })}
+                  previewHeight={90}
                 />
               </div>
 

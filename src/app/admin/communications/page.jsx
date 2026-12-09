@@ -49,9 +49,27 @@ export default function AdminCommunicationsPage() {
   const [wholesaleSearch, setWholesaleSearch] = useState('');
   const [wholesaleStatusFilter, setWholesaleStatusFilter] = useState('ALL');
 
-  // Subscribers state
+  // Subscribers & Email Automation state
   const [subscribers, setSubscribers] = useState([]);
   const [subscriberSearch, setSubscriberSearch] = useState('');
+  const [emailLogs, setEmailLogs] = useState([]);
+  const [automation, setAutomation] = useState({
+    smtpConfigured: false,
+    smtpHost: '',
+    smtpPort: 587,
+    smtpUser: '',
+    smtpPass: '',
+    smtpFrom: '',
+    siteBaseUrl: 'http://localhost:3000',
+    hasPassword: false,
+    weeklyDigestEnabled: true,
+    autoNotifyAdditions: true,
+  });
+  const [showSmtpPanel, setShowSmtpPanel] = useState(false);
+  const [isSavingSmtp, setIsSavingSmtp] = useState(false);
+  const [isSendingDigest, setIsSendingDigest] = useState(false);
+  const [broadcastForm, setBroadcastForm] = useState({ subject: '', message: '', ctaPath: '/collections/bestsellers' });
+  const [isBroadcasting, setIsBroadcasting] = useState(false);
 
   // Policies state
   const [policies, setPolicies] = useState({
@@ -85,6 +103,10 @@ export default function AdminCommunicationsPage() {
       if (subscribersRes.ok) {
         const subData = await subscribersRes.json();
         setSubscribers(subData.subscribers || []);
+        setEmailLogs(subData.emailLogs || []);
+        if (subData.automation) {
+          setAutomation((prev) => ({ ...prev, ...subData.automation, smtpPass: '' }));
+        }
       }
 
       if (policiesRes.ok) {
@@ -199,6 +221,100 @@ export default function AdminCommunicationsPage() {
         }
       },
     });
+  };
+
+  const handleSaveAutomationSettings = async (overrideUpdates = null) => {
+    setIsSavingSmtp(true);
+    try {
+      const headers = getAuthHeaders();
+      const body = overrideUpdates || {
+        smtpHost: automation.smtpHost,
+        smtpPort: Number(automation.smtpPort) || 587,
+        smtpUser: automation.smtpUser,
+        smtpPass: automation.smtpPass,
+        smtpFrom: automation.smtpFrom,
+        siteBaseUrl: automation.siteBaseUrl,
+        weeklyDigestEnabled: automation.weeklyDigestEnabled,
+        autoNotifyAdditions: automation.autoNotifyAdditions,
+      };
+      const res = await fetch('/api/admin/newsletter/settings', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setAutomation((prev) => ({
+          ...prev,
+          ...(overrideUpdates || {}),
+          smtpConfigured: data.smtpConfigured,
+          hasPassword: prev.hasPassword || Boolean(prev.smtpPass),
+          smtpPass: '',
+        }));
+        showToast?.('Email automation settings saved!', 'success');
+      } else {
+        showToast?.(data.detail || 'Failed to save email settings', 'error');
+      }
+    } catch {
+      showToast?.('Network error saving email settings', 'error');
+    } finally {
+      setIsSavingSmtp(false);
+    }
+  };
+
+  const handleSendWeeklyDigestNow = async () => {
+    setIsSendingDigest(true);
+    try {
+      const res = await fetch('/api/admin/newsletter/send-digest', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ forceAll: true }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast?.(
+          data.smtpConfigured
+            ? `Weekly digest sent to ${data.sent} subscriber(s)!`
+            : `Weekly digest logged for ${data.sent} subscriber(s) (configure SMTP to send to real inboxes).`,
+          'success'
+        );
+        fetchData();
+      } else {
+        showToast?.(data.detail || 'Failed to trigger weekly digest', 'error');
+      }
+    } catch {
+      showToast?.('Network error triggering digest', 'error');
+    } finally {
+      setIsSendingDigest(false);
+    }
+  };
+
+  const handleSendBroadcast = async (e) => {
+    e.preventDefault();
+    if (!broadcastForm.subject.trim() || !broadcastForm.message.trim()) {
+      showToast?.('Subject and announcement message are required', 'error');
+      return;
+    }
+    setIsBroadcasting(true);
+    try {
+      const res = await fetch('/api/admin/newsletter/broadcast', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(broadcastForm),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast?.(`Announcement processed for ${data.sent} active subscriber(s)!`, 'success');
+        setBroadcastForm({ subject: '', message: '', ctaPath: '/collections/bestsellers' });
+        fetchData();
+      } else {
+        showToast?.(data.detail || 'Broadcast failed', 'error');
+      }
+    } catch {
+      showToast?.('Network error sending broadcast', 'error');
+    } finally {
+      setIsBroadcasting(false);
+    }
   };
 
   // Export Subscribers to CSV
@@ -880,9 +996,228 @@ export default function AdminCommunicationsPage() {
         </div>
       )}
 
-      {/* TAB 3: DEVOTEE CIRCLE NEWSLETTER SUBSCRIBERS */}
+      {/* TAB 3: DEVOTEE CIRCLE NEWSLETTER SUBSCRIBERS & WEEKLY EMAIL AUTOMATION */}
       {activeTab === 'subscribers' && (
         <div>
+          {/* Weekly Automation & SMTP Status Card */}
+          <div
+            style={{
+              backgroundColor: '#FFF',
+              border: '1px solid #EAE3D6',
+              borderRadius: '14px',
+              padding: '20px 22px',
+              marginBottom: '22px',
+              boxShadow: '0 2px 8px rgba(0,0,0,0.02)',
+            }}
+          >
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '14px', marginBottom: '16px' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.25rem', color: '#1C1917', margin: 0, fontWeight: 600 }}>
+                    Weekly Digest &amp; New Addition Email Automation
+                  </h3>
+                  <span
+                    style={{
+                      fontSize: '0.72rem',
+                      fontWeight: 700,
+                      padding: '3px 9px',
+                      borderRadius: '999px',
+                      backgroundColor: automation.smtpConfigured ? '#DCFCE7' : '#FEF3C7',
+                      color: automation.smtpConfigured ? '#166534' : '#92400E',
+                    }}
+                  >
+                    {automation.smtpConfigured ? 'SMTP Live Delivery Active' : 'SMTP Not Configured (Logging Only)'}
+                  </span>
+                </div>
+                <p style={{ fontSize: '0.82rem', color: '#6B635B', margin: '4px 0 0' }}>
+                  Active subscribers automatically receive welcome codes, instant alerts when new products/collections/blogs/offers are added, and a weekly digest every 7 days.
+                </p>
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowSmtpPanel(!showSmtpPanel)}
+                  className="btn btn-secondary"
+                  style={{ padding: '8px 14px', fontSize: '0.8rem' }}
+                >
+                  {showSmtpPanel ? 'Hide SMTP Settings' : 'Configure SMTP'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSendWeeklyDigestNow}
+                  disabled={isSendingDigest || subscribers.length === 0}
+                  className="btn btn-primary"
+                  style={{ padding: '8px 16px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <Send size={14} /> {isSendingDigest ? 'Sending Digest...' : 'Send Weekly Digest Now'}
+                </button>
+              </div>
+            </div>
+
+            {/* Automation Toggles */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '18px', padding: '12px 14px', backgroundColor: '#FAF7F2', borderRadius: '10px', border: '1px solid #EAE3D6' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.83rem', fontWeight: 600, color: '#1C1917', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={automation.weeklyDigestEnabled}
+                  onChange={(e) => handleSaveAutomationSettings({ weeklyDigestEnabled: e.target.checked })}
+                />
+                <span>Auto-send Weekly Digest (every 7 days)</span>
+              </label>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.83rem', fontWeight: 600, color: '#1C1917', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={automation.autoNotifyAdditions}
+                  onChange={(e) => handleSaveAutomationSettings({ autoNotifyAdditions: e.target.checked })}
+                />
+                <span>Auto-notify on New Products, Collections, Blogs &amp; Offers</span>
+              </label>
+            </div>
+
+            {/* SMTP Config Form */}
+            {showSmtpPanel && (
+              <div style={{ marginTop: '16px', padding: '16px', borderRadius: '10px', border: '1px solid #E4D5BE', backgroundColor: '#FFFDF9' }}>
+                <div className="admin-form-grid-3" style={{ marginBottom: '12px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
+                      SMTP Host (e.g. smtp.gmail.com)
+                    </label>
+                    <input
+                      type="text"
+                      value={automation.smtpHost}
+                      onChange={(e) => setAutomation({ ...automation, smtpHost: e.target.value })}
+                      placeholder="smtp.gmail.com"
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.83rem' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
+                      SMTP Port (587 TLS / 465 SSL)
+                    </label>
+                    <input
+                      type="number"
+                      value={automation.smtpPort}
+                      onChange={(e) => setAutomation({ ...automation, smtpPort: e.target.value })}
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.83rem' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
+                      Storefront Base URL
+                    </label>
+                    <input
+                      type="url"
+                      value={automation.siteBaseUrl}
+                      onChange={(e) => setAutomation({ ...automation, siteBaseUrl: e.target.value })}
+                      placeholder="https://yourdomain.com"
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.83rem' }}
+                    />
+                  </div>
+                </div>
+
+                <div className="admin-form-grid-3" style={{ marginBottom: '12px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
+                      SMTP Username / Email
+                    </label>
+                    <input
+                      type="text"
+                      value={automation.smtpUser}
+                      onChange={(e) => setAutomation({ ...automation, smtpUser: e.target.value })}
+                      placeholder="you@gmail.com"
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.83rem' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
+                      SMTP App Password {automation.hasPassword ? '(Saved — leave blank to keep)' : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={automation.smtpPass}
+                      onChange={(e) => setAutomation({ ...automation, smtpPass: e.target.value })}
+                      placeholder="••••••••••••"
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.83rem' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
+                      From Email Address
+                    </label>
+                    <input
+                      type="email"
+                      value={automation.smtpFrom}
+                      onChange={(e) => setAutomation({ ...automation, smtpFrom: e.target.value })}
+                      placeholder="care@vedapavitra.com"
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.83rem' }}
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleSaveAutomationSettings()}
+                  disabled={isSavingSmtp}
+                  className="btn btn-primary"
+                  style={{ padding: '8px 18px', fontSize: '0.82rem' }}
+                >
+                  {isSavingSmtp ? 'Saving...' : 'Save SMTP Configuration'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Custom Announcement Broadcast Card */}
+          <form
+            onSubmit={handleSendBroadcast}
+            style={{
+              backgroundColor: '#FFF',
+              border: '1px solid #EAE3D6',
+              borderRadius: '14px',
+              padding: '18px 22px',
+              marginBottom: '22px',
+            }}
+          >
+            <h4 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#1C1917', margin: '0 0 12px' }}>
+              Send Custom Community Announcement
+            </h4>
+            <div className="admin-form-grid-2" style={{ marginBottom: '10px' }}>
+              <input
+                type="text"
+                placeholder="Email Subject (e.g. Festive Collection Now Live!)"
+                value={broadcastForm.subject}
+                onChange={(e) => setBroadcastForm({ ...broadcastForm, subject: e.target.value })}
+                style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #D6D3D1', fontSize: '0.85rem' }}
+              />
+              <input
+                type="text"
+                placeholder="Link Path (e.g. /collections/bestsellers)"
+                value={broadcastForm.ctaPath}
+                onChange={(e) => setBroadcastForm({ ...broadcastForm, ctaPath: e.target.value })}
+                style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #D6D3D1', fontSize: '0.85rem' }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <textarea
+                rows={2}
+                placeholder="Write your announcement for all community subscribers..."
+                value={broadcastForm.message}
+                onChange={(e) => setBroadcastForm({ ...broadcastForm, message: e.target.value })}
+                style={{ flex: '1 1 320px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #D6D3D1', fontSize: '0.85rem' }}
+              />
+              <button
+                type="submit"
+                disabled={isBroadcasting || subscribers.length === 0}
+                className="btn btn-primary"
+                style={{ padding: '10px 20px', fontSize: '0.84rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <Send size={14} /> {isBroadcasting ? 'Sending...' : `Send to All (${subscribers.filter((s) => s.status !== 'UNSUBSCRIBED').length})`}
+              </button>
+            </div>
+          </form>
+
           {/* Controls Bar */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
             <div style={{ position: 'relative', minWidth: '280px', flex: '1 1 320px' }}>
@@ -962,8 +1297,17 @@ export default function AdminCommunicationsPage() {
                         {sub.subscribedAt ? new Date(sub.subscribedAt).toLocaleString() : 'N/A'}
                       </td>
                       <td style={{ padding: '14px 20px' }}>
-                        <span style={{ fontSize: '0.72rem', backgroundColor: '#DCFCE7', color: '#15803D', padding: '3px 8px', borderRadius: '10px', fontWeight: 700 }}>
-                          ACTIVE SUBSCRIBER
+                        <span
+                          style={{
+                            fontSize: '0.72rem',
+                            backgroundColor: sub.status === 'UNSUBSCRIBED' ? '#FEE2E2' : '#DCFCE7',
+                            color: sub.status === 'UNSUBSCRIBED' ? '#DC2626' : '#15803D',
+                            padding: '3px 8px',
+                            borderRadius: '10px',
+                            fontWeight: 700,
+                          }}
+                        >
+                          {sub.status === 'UNSUBSCRIBED' ? 'UNSUBSCRIBED' : 'WEEKLY ACTIVE'}
                         </span>
                       </td>
                       <td style={{ padding: '14px 20px', textAlign: 'right' }}>
@@ -992,6 +1336,59 @@ export default function AdminCommunicationsPage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {/* Email Delivery & Alert History Table */}
+          {emailLogs.length > 0 && (
+            <div style={{ marginTop: '28px', backgroundColor: '#FFF', borderRadius: '12px', border: '1px solid #EAE3D6', overflow: 'hidden' }}>
+              <div style={{ padding: '14px 20px', borderBottom: '1px solid #EAE3D6', backgroundColor: '#FAF7F2', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: '0.9rem', color: '#1C1917' }}>Recent Community Email Delivery Log</strong>
+                <span style={{ fontSize: '0.76rem', color: '#78716C' }}>Last {emailLogs.length} emails</span>
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #EAE3D6', color: '#6B635B', fontSize: '0.74rem', textTransform: 'uppercase' }}>
+                      <th style={{ padding: '10px 16px' }}>Recipient</th>
+                      <th style={{ padding: '10px 16px' }}>Type</th>
+                      <th style={{ padding: '10px 16px' }}>Subject</th>
+                      <th style={{ padding: '10px 16px' }}>Status</th>
+                      <th style={{ padding: '10px 16px' }}>Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {emailLogs.slice(0, 20).map((log) => (
+                      <tr key={log.id} style={{ borderBottom: '1px solid #F5F5F4' }}>
+                        <td style={{ padding: '10px 16px', fontWeight: 600, color: '#1C1917' }}>{log.recipientEmail}</td>
+                        <td style={{ padding: '10px 16px' }}>
+                          <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#9D6616', backgroundColor: '#FCF7EE', padding: '2px 7px', borderRadius: '6px' }}>
+                            {log.type}
+                          </span>
+                        </td>
+                        <td style={{ padding: '10px 16px', color: '#44403C' }}>{log.subject}</td>
+                        <td style={{ padding: '10px 16px' }}>
+                          <span
+                            style={{
+                              fontSize: '0.7rem',
+                              fontWeight: 700,
+                              padding: '2px 7px',
+                              borderRadius: '6px',
+                              backgroundColor: log.status === 'SENT' ? '#DCFCE7' : log.status === 'FAILED' ? '#FEE2E2' : '#FEF3C7',
+                              color: log.status === 'SENT' ? '#166534' : log.status === 'FAILED' ? '#DC2626' : '#92400E',
+                            }}
+                          >
+                            {log.status}
+                          </span>
+                        </td>
+                        <td style={{ padding: '10px 16px', color: '#78716C' }}>
+                          {log.sentAt ? new Date(log.sentAt).toLocaleString() : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>

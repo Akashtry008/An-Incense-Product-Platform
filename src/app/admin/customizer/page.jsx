@@ -28,13 +28,26 @@ import {
   Plus,
   Edit2,
   X,
+  Menu,
+  Search,
+  Compass,
+  FileText,
 } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import ImageUploadField from '@/components/admin/ImageUploadField';
 import Link from '@/components/common/Link';
 
+const DEFAULT_HEADER_MENUS = [
+  { id: 'menu-attar', label: 'Alcohol-Free Attar', href: '/collections/alcohol-free-attar-sprays', isNew: true, hasMegaMenu: false, isVisible: true, openInNewTab: false },
+  { id: 'menu-shop', label: 'Pooja Shop', href: '/collections', isNew: false, hasMegaMenu: true, isVisible: true, openInNewTab: false },
+  { id: 'menu-bestsellers', label: 'Bestsellers', href: '/collections/bestsellers', isNew: false, hasMegaMenu: false, isVisible: true, openInNewTab: false },
+  { id: 'menu-combos', label: 'Best Seller Combo', href: '/collections/curated-puja-combos', isNew: false, hasMegaMenu: false, isVisible: true, openInNewTab: false },
+  { id: 'menu-mission', label: 'Our Mission', href: '/pages/about-us', isNew: false, hasMegaMenu: false, isVisible: true, openInNewTab: false },
+  { id: 'menu-journal', label: 'Journal', href: '/blogs', isNew: false, hasMegaMenu: false, isVisible: true, openInNewTab: false },
+];
+
 export default function AdminCustomizerPage() {
-  const { showToast } = useToast();
+  const { showToast, showAlert } = useToast();
   const [activeTab, setActiveTab] = useState('branding'); // branding | sections | theme | commerce
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -83,6 +96,23 @@ export default function AdminCustomizerPage() {
     faqsSubtitle: 'Everything you need to know about our ingredients, delivery, and puja vidhi',
     footerAboutText: 'Preserving ancient Gandhashastra wisdom with 100% pure botanical and charcoal-free devotional essentials.',
     copyrightNotice: '© 2026 VedaPavitra. All Rights Reserved. Preserving Vedic Sanctity.',
+    headerMenus: DEFAULT_HEADER_MENUS,
+  });
+
+  // Dynamic Platform Route Analyzer & Menu Builder state
+  const [routesCatalog, setRoutesCatalog] = useState([]);
+  const [routeCounts, setRouteCounts] = useState({ core: 0, collections: 0, products: 0, blogs: 0 });
+  const [isAnalyzingRoutes, setIsAnalyzingRoutes] = useState(false);
+  const [routeSearch, setRouteSearch] = useState('');
+  const [routeGroupFilter, setRouteGroupFilter] = useState('ALL');
+  const [pickerTargetMenuId, setPickerTargetMenuId] = useState(null); // null => fills New Menu form
+  const [newMenuForm, setNewMenuForm] = useState({
+    label: '',
+    href: '',
+    isNew: false,
+    hasMegaMenu: false,
+    isVisible: true,
+    openInNewTab: false,
   });
 
   // Sections State
@@ -109,6 +139,26 @@ export default function AdminCustomizerPage() {
     };
   };
 
+  const analyzePlatformRoutes = async (showNotice = false) => {
+    setIsAnalyzingRoutes(true);
+    try {
+      const res = await fetch('/api/admin/routes-catalog', { headers: getAdminHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        setRoutesCatalog(data.routes || []);
+        setRouteCounts(data.counts || { core: 0, collections: 0, products: 0, blogs: 0 });
+        if (showNotice) {
+          showToast?.(`Analyzed ${(data.routes || []).length} live platform pages for redirection`, 'success');
+        }
+      }
+    } catch (err) {
+      console.error('Error analyzing routes:', err);
+      if (showNotice) showToast?.('Could not refresh platform routes catalog', 'error');
+    } finally {
+      setIsAnalyzingRoutes(false);
+    }
+  };
+
   // Load Settings and Sections
   const loadData = async () => {
     setIsLoading(true);
@@ -127,6 +177,7 @@ export default function AdminCustomizerPage() {
             ...sData,
             logoWidth: Number(sData.logoWidth) || 180,
             logoHeight: Number(sData.logoHeight) || 44,
+            headerMenus: Array.isArray(sData.headerMenus) ? sData.headerMenus : prev.headerMenus,
           }));
         }
       }
@@ -137,6 +188,8 @@ export default function AdminCustomizerPage() {
           setSections(secData.sections);
         }
       }
+
+      analyzePlatformRoutes(false);
     } catch (err) {
       console.error('Error loading customization data:', err);
       showToast?.('Failed to load settings from server', 'error');
@@ -322,27 +375,33 @@ export default function AdminCustomizerPage() {
   };
 
   // Reset All Sections to Factory Defaults
-  const handleResetSections = async () => {
-    if (!window.confirm('Reset all storefront sections back to default layout? This restores all factory sections.')) {
-      return;
-    }
-    setIsResettingSections(true);
-    try {
-      const res = await fetch('/api/admin/sections/reset', {
-        method: 'POST',
-        headers: getAdminHeaders(),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setSections(data.sections || []);
-        showToast?.('All storefront sections restored to default!', 'success');
-      }
-    } catch (err) {
-      console.error('Error resetting sections:', err);
-      showToast?.('Failed to reset sections', 'error');
-    } finally {
-      setIsResettingSections(false);
-    }
+  const handleResetSections = () => {
+    showAlert({
+      title: 'Reset Storefront Layout',
+      message: 'Reset all storefront sections back to default layout? This restores all factory sections.',
+      type: 'warning',
+      confirmText: 'Reset Layout',
+      cancelText: 'Cancel',
+      onConfirm: async () => {
+        setIsResettingSections(true);
+        try {
+          const res = await fetch('/api/admin/sections/reset', {
+            method: 'POST',
+            headers: getAdminHeaders(),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            setSections(data.sections || []);
+            showToast?.('All storefront sections restored to default!', 'success');
+          }
+        } catch (err) {
+          console.error('Error resetting sections:', err);
+          showToast?.('Failed to reset sections', 'error');
+        } finally {
+          setIsResettingSections(false);
+        }
+      },
+    });
   };
 
   if (isLoading) {
@@ -538,6 +597,28 @@ export default function AdminCustomizerPage() {
         >
           <BookOpen size={18} />
           <span>Platform Copy & Text Content</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('menus')}
+          style={{
+            padding: '12px 20px',
+            background: 'none',
+            border: 'none',
+            borderBottom: activeTab === 'menus' ? '3px solid #C8822A' : '3px solid transparent',
+            color: activeTab === 'menus' ? '#C8822A' : '#78716C',
+            fontWeight: activeTab === 'menus' ? 700 : 600,
+            fontSize: '0.925rem',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            marginBottom: '-2px',
+          }}
+        >
+          <Menu size={18} />
+          <span>Header Menus &amp; Redirects</span>
         </button>
       </div>
 
@@ -1645,6 +1726,417 @@ export default function AdminCustomizerPage() {
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: Header Navigation Menus & Dynamic Platform Page Analyzer */}
+      {activeTab === 'menus' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '24px', alignItems: 'start' }}>
+          {/* Left Panel: Active Header Menus CRUD & Ordering */}
+          <div style={{ backgroundColor: '#FFF', borderRadius: '14px', border: '1px solid #EAE3D6', padding: '24px', boxShadow: '0 2px 10px rgba(0,0,0,0.03)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+              <div>
+                <h2 style={{ fontSize: '1.2rem', fontFamily: 'Georgia, serif', color: '#1C1917', margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Menu size={20} color="#C8822A" />
+                  <span>Header Navigation Menus</span>
+                </h2>
+                <p style={{ fontSize: '0.825rem', color: '#6B635B', margin: 0 }}>
+                  Add, remove, reorder, or redirect links displayed in the top storefront navigation bar. Click Save Changes when done.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettings((prev) => ({ ...prev, headerMenus: DEFAULT_HEADER_MENUS }));
+                  showToast?.('Header menus reset to defaults (click Save to publish)', 'info');
+                }}
+                style={{ padding: '7px 12px', borderRadius: '8px', border: '1px solid #D6D3D1', backgroundColor: '#FAF7F2', fontSize: '0.78rem', fontWeight: 600, color: '#44403C', display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}
+              >
+                <RotateCcw size={13} /> Reset Defaults
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '20px' }}>
+              {(settings.headerMenus || []).map((menu, idx) => (
+                <div
+                  key={menu.id || idx}
+                  style={{
+                    border: pickerTargetMenuId === menu.id ? '1.5px solid #C8822A' : '1px solid #EAE3D6',
+                    borderRadius: '10px',
+                    padding: '12px 14px',
+                    backgroundColor: menu.isVisible !== false ? '#FAF8F5' : '#F3F4F6',
+                    opacity: menu.isVisible !== false ? 1 : 0.72,
+                  }}
+                >
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr auto', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
+                    <input
+                      type="text"
+                      value={menu.label || ''}
+                      placeholder="Menu Label"
+                      onChange={(e) => {
+                        const updated = [...(settings.headerMenus || [])];
+                        updated[idx] = { ...menu, label: e.target.value };
+                        setSettings({ ...settings, headerMenus: updated });
+                      }}
+                      style={{ padding: '7px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', backgroundColor: '#FFF', fontSize: '0.85rem', fontWeight: 600 }}
+                    />
+                    <div style={{ display: 'flex', gap: '4px' }}>
+                      <input
+                        type="text"
+                        value={menu.href || ''}
+                        placeholder="/collections/..."
+                        onChange={(e) => {
+                          const updated = [...(settings.headerMenus || [])];
+                          updated[idx] = { ...menu, href: e.target.value };
+                          setSettings({ ...settings, headerMenus: updated });
+                        }}
+                        style={{ flex: 1, minWidth: 0, padding: '7px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', backgroundColor: '#FFF', fontSize: '0.8rem', fontFamily: 'monospace' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setPickerTargetMenuId(pickerTargetMenuId === menu.id ? null : menu.id)}
+                        title="Pick destination from live platform route analyzer"
+                        style={{
+                          padding: '6px 9px',
+                          borderRadius: '6px',
+                          border: '1px solid #C8822A',
+                          backgroundColor: pickerTargetMenuId === menu.id ? '#C8822A' : '#FFF',
+                          color: pickerTargetMenuId === menu.id ? '#FFF' : '#C8822A',
+                          fontSize: '0.72rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        Pick
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => {
+                          const updated = [...(settings.headerMenus || [])];
+                          [updated[idx - 1], updated[idx]] = [updated[idx], updated[idx - 1]];
+                          setSettings({ ...settings, headerMenus: updated });
+                        }}
+                        aria-label="Move up"
+                        style={{ padding: '5px', borderRadius: '6px', border: '1px solid #D6D3D1', backgroundColor: '#FFF', opacity: idx === 0 ? 0.35 : 1, cursor: idx === 0 ? 'default' : 'pointer' }}
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === (settings.headerMenus || []).length - 1}
+                        onClick={() => {
+                          const updated = [...(settings.headerMenus || [])];
+                          [updated[idx + 1], updated[idx]] = [updated[idx], updated[idx + 1]];
+                          setSettings({ ...settings, headerMenus: updated });
+                        }}
+                        aria-label="Move down"
+                        style={{ padding: '5px', borderRadius: '6px', border: '1px solid #D6D3D1', backgroundColor: '#FFF', opacity: idx === (settings.headerMenus || []).length - 1 ? 0.35 : 1, cursor: 'pointer' }}
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = (settings.headerMenus || []).filter((_, i) => i !== idx);
+                          setSettings({ ...settings, headerMenus: updated });
+                          if (pickerTargetMenuId === menu.id) setPickerTargetMenuId(null);
+                        }}
+                        aria-label={`Remove ${menu.label}`}
+                        title="Remove menu item"
+                        style={{ padding: '5px', borderRadius: '6px', border: '1px solid #FCA5A5', backgroundColor: '#FEF2F2', color: '#DC2626', cursor: 'pointer' }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Option Toggles Row */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '0.75rem', color: '#44403C' }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={menu.isVisible !== false}
+                        onChange={(e) => {
+                          const updated = [...(settings.headerMenus || [])];
+                          updated[idx] = { ...menu, isVisible: e.target.checked };
+                          setSettings({ ...settings, headerMenus: updated });
+                        }}
+                        style={{ accentColor: '#1E5E3A' }}
+                      />
+                      Visible
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(menu.isNew)}
+                        onChange={(e) => {
+                          const updated = [...(settings.headerMenus || [])];
+                          updated[idx] = { ...menu, isNew: e.target.checked };
+                          setSettings({ ...settings, headerMenus: updated });
+                        }}
+                        style={{ accentColor: '#C0392B' }}
+                      />
+                      ● NEW Badge
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(menu.hasMegaMenu)}
+                        onChange={(e) => {
+                          const updated = [...(settings.headerMenus || [])];
+                          updated[idx] = { ...menu, hasMegaMenu: e.target.checked };
+                          setSettings({ ...settings, headerMenus: updated });
+                        }}
+                        style={{ accentColor: '#C8822A' }}
+                      />
+                      MegaMenu Dropdown
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(menu.openInNewTab)}
+                        onChange={(e) => {
+                          const updated = [...(settings.headerMenus || [])];
+                          updated[idx] = { ...menu, openInNewTab: e.target.checked };
+                          setSettings({ ...settings, headerMenus: updated });
+                        }}
+                        style={{ accentColor: '#C8822A' }}
+                      />
+                      Open New Tab
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Add New Header Menu Form */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newMenuForm.label.trim() || !newMenuForm.href.trim()) {
+                  showToast?.('Enter both menu label and destination URL', 'error');
+                  return;
+                }
+                const newItem = {
+                  id: `menu-${Date.now()}`,
+                  label: newMenuForm.label.trim(),
+                  href: newMenuForm.href.trim(),
+                  isNew: newMenuForm.isNew,
+                  hasMegaMenu: newMenuForm.hasMegaMenu,
+                  isVisible: newMenuForm.isVisible,
+                  openInNewTab: newMenuForm.openInNewTab,
+                };
+                setSettings((prev) => ({
+                  ...prev,
+                  headerMenus: [...(prev.headerMenus || []), newItem],
+                }));
+                setNewMenuForm({ label: '', href: '', isNew: false, hasMegaMenu: false, isVisible: true, openInNewTab: false });
+                showToast?.(`Added '${newItem.label}' to header menus (click Save Changes to publish)`, 'success');
+              }}
+              style={{
+                borderTop: '1px solid #EAE3D6',
+                paddingTop: '16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#1C1917', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Plus size={16} color="#C8822A" /> Add New Header Menu
+              </h3>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: '8px' }}>
+                <input
+                  type="text"
+                  placeholder="Menu Label (e.g. Trial Packs)"
+                  value={newMenuForm.label}
+                  onChange={(e) => setNewMenuForm({ ...newMenuForm, label: e.target.value })}
+                  style={{ padding: '9px 12px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.85rem' }}
+                />
+                <input
+                  type="text"
+                  placeholder="Redirect URL (pick on right or type URL)"
+                  value={newMenuForm.href}
+                  onChange={(e) => setNewMenuForm({ ...newMenuForm, href: e.target.value })}
+                  style={{ padding: '9px 12px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.85rem', fontFamily: 'monospace' }}
+                />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                <div style={{ display: 'flex', gap: '12px', fontSize: '0.78rem', color: '#44403C' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={newMenuForm.isNew}
+                      onChange={(e) => setNewMenuForm({ ...newMenuForm, isNew: e.target.checked })}
+                    />
+                    ● NEW Pill
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={newMenuForm.openInNewTab}
+                      onChange={(e) => setNewMenuForm({ ...newMenuForm, openInNewTab: e.target.checked })}
+                    />
+                    New Tab
+                  </label>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="submit"
+                    style={{ padding: '8px 16px', borderRadius: '8px', backgroundColor: '#1E1915', color: '#FFF', border: 'none', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <Plus size={14} /> Add Menu Item
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveSettings}
+                    disabled={isSaving}
+                    style={{ padding: '8px 16px', borderRadius: '8px', backgroundColor: '#C8822A', color: '#FFF', border: 'none', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <Save size={14} /> {isSaving ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          {/* Right Panel: Dynamic Platform Page Analyzer for Redirection */}
+          <div style={{ backgroundColor: '#FFF', borderRadius: '14px', border: '1px solid #EAE3D6', padding: '24px', boxShadow: '0 2px 10px rgba(0,0,0,0.03)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+              <div>
+                <h2 style={{ fontSize: '1.15rem', fontFamily: 'Georgia, serif', color: '#1C1917', margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Compass size={19} color="#C8822A" />
+                  <span>Dynamic Platform Pages Analyzer</span>
+                </h2>
+                <p style={{ fontSize: '0.8rem', color: '#6B635B', margin: 0 }}>
+                  {pickerTargetMenuId
+                    ? 'Picking destination for selected header menu row — click any route below to assign it.'
+                    : 'Click any discovered page, collection, product, or blog below to auto-fill your new header menu redirect.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => analyzePlatformRoutes(true)}
+                disabled={isAnalyzingRoutes}
+                style={{ padding: '7px 12px', borderRadius: '8px', border: '1px solid #C8822A', backgroundColor: '#FDF6EC', color: '#C8822A', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+              >
+                <RefreshCw size={13} /> {isAnalyzingRoutes ? 'Analyzing...' : 'Re-Analyze Pages'}
+              </button>
+            </div>
+
+            {/* Live Route Counts Badges */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' }}>
+              {[
+                { label: `All (${routesCatalog.length})`, key: 'ALL' },
+                { label: `Core & Policies (${routeCounts.core || 0})`, key: 'CORE' },
+                { label: `Collections (${routeCounts.collections || 0})`, key: 'Collections & Categories' },
+                { label: `Products (${routeCounts.products || 0})`, key: 'Products' },
+                { label: `Journal (${routeCounts.blogs || 0})`, key: 'Journal / Blogs' },
+              ].map((pill) => (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => setRouteGroupFilter(pill.key)}
+                  style={{
+                    padding: '4px 10px',
+                    borderRadius: '999px',
+                    fontSize: '0.74rem',
+                    fontWeight: 600,
+                    border: routeGroupFilter === pill.key ? '1px solid #C8822A' : '1px solid #EAE3D6',
+                    backgroundColor: routeGroupFilter === pill.key ? '#FDF6EC' : '#FAF8F5',
+                    color: routeGroupFilter === pill.key ? '#C8822A' : '#57534E',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Search Routes */}
+            <div style={{ position: 'relative', marginBottom: '12px' }}>
+              <Search size={15} color="#78716C" style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)' }} />
+              <input
+                type="text"
+                placeholder="Search pages, collections, products, or URL path..."
+                value={routeSearch}
+                onChange={(e) => setRouteSearch(e.target.value)}
+                style={{ width: '100%', padding: '8px 12px 8px 34px', borderRadius: '8px', border: '1px solid #D6D3D1', fontSize: '0.84rem' }}
+              />
+            </div>
+
+            {/* Discovered Routes List */}
+            <div style={{ maxHeight: '420px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', paddingRight: '4px' }}>
+              {routesCatalog
+                .filter((r) => {
+                  const matchesGroup =
+                    routeGroupFilter === 'ALL'
+                      ? true
+                      : routeGroupFilter === 'CORE'
+                      ? r.group === 'Core Pages' || r.group === 'Brand & Policies'
+                      : r.group === routeGroupFilter;
+                  const q = routeSearch.trim().toLowerCase();
+                  if (!q) return matchesGroup;
+                  return (
+                    matchesGroup &&
+                    ((r.label || '').toLowerCase().includes(q) ||
+                      (r.path || '').toLowerCase().includes(q) ||
+                      (r.group || '').toLowerCase().includes(q))
+                  );
+                })
+                .map((route) => (
+                  <button
+                    key={route.path}
+                    type="button"
+                    onClick={() => {
+                      if (pickerTargetMenuId) {
+                        const updated = (settings.headerMenus || []).map((m) =>
+                          m.id === pickerTargetMenuId ? { ...m, href: route.path } : m
+                        );
+                        setSettings({ ...settings, headerMenus: updated });
+                        showToast?.(`Updated redirect to ${route.path}`, 'success');
+                        setPickerTargetMenuId(null);
+                      } else {
+                        setNewMenuForm((prev) => ({
+                          ...prev,
+                          href: route.path,
+                          label: prev.label.trim() ? prev.label : route.label,
+                        }));
+                      }
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '9px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid #EAE3D6',
+                      backgroundColor: '#FAF8F5',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#1C1917', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {route.label}
+                      </div>
+                      <div style={{ fontSize: '0.73rem', color: '#C8822A', fontFamily: 'monospace', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {route.path}
+                      </div>
+                    </div>
+                    <span style={{ fontSize: '0.68rem', fontWeight: 600, padding: '2px 8px', borderRadius: '999px', backgroundColor: '#FFF', border: '1px solid #EAE3D6', color: '#78716C', whiteSpace: 'nowrap' }}>
+                      {route.group}
+                    </span>
+                  </button>
+                ))}
             </div>
           </div>
         </div>

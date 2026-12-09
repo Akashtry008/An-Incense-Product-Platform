@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import Link from '@/components/common/Link';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 const DEFAULT_MESSAGES = [
+  'शुद्धं समर्पयामि — I offer only what is pure.',
   'FREE Pan-India Delivery on Sacred Orders Above ₹499',
   'Use Code VEDIC10 For 10% Off On All Bambooless Agarbatti',
   '100% Desi Cow Ghee & Charcoal-Free Vedic Samagri',
-  'Special Gift: Free Discovery Trial Pack on Orders Above ₹599',
+  'Free Gift Worth ₹299 on Orders Above ₹999',
 ];
 
 export default function AnnouncementBar() {
@@ -70,12 +72,12 @@ export default function AnnouncementBar() {
       style={{
         backgroundColor: bgColor,
         color: textColor,
-        borderBottom: '1px solid rgba(200, 130, 42, 0.25)',
+        borderBottom: '1px solid rgba(197, 137, 47, 0.2)',
         padding: '8px 16px',
         textAlign: 'center',
-        fontSize: '0.8125rem',
-        fontWeight: 600,
-        letterSpacing: '0.06em',
+        fontSize: '0.75rem',
+        fontWeight: 500,
+        letterSpacing: '0.09em',
         textTransform: 'uppercase',
         display: 'flex',
         alignItems: 'center',
@@ -86,29 +88,65 @@ export default function AnnouncementBar() {
       }}
     >
       <div
-        className="container"
+        className="container announcement-inner"
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           position: 'relative',
           width: '100%',
+          gap: '10px',
         }}
       >
+        <button
+          type="button"
+          onClick={() => setCurrentIndex((prev) => (prev - 1 + messages.length) % messages.length)}
+          aria-label="Previous announcement"
+          style={{
+            color: textColor,
+            opacity: 0.75,
+            display: 'inline-flex',
+            alignItems: 'center',
+            padding: '2px',
+            flexShrink: 0,
+          }}
+        >
+          <ChevronLeft size={14} />
+        </button>
+
         <span
           key={currentIndex}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            animation: 'fadeIn 0.5s ease',
+            animation: 'fadeIn 0.45s ease',
             color: textColor,
             textAlign: 'center',
-            paddingRight: '80px',
+            maxWidth: 'calc(100% - 130px)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
           }}
         >
           <span>{messages[currentIndex % messages.length]}</span>
         </span>
+
+        <button
+          type="button"
+          onClick={() => setCurrentIndex((prev) => (prev + 1) % messages.length)}
+          aria-label="Next announcement"
+          style={{
+            color: textColor,
+            opacity: 0.75,
+            display: 'inline-flex',
+            alignItems: 'center',
+            padding: '2px',
+            flexShrink: 0,
+          }}
+        >
+          <ChevronRight size={14} />
+        </button>
 
         <Link
           href="/track-order"

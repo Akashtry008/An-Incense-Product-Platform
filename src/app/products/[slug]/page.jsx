@@ -43,6 +43,8 @@ export default function ProductPage({ params }) {
       product={productData.product}
       relatedProducts={productData.relatedProducts || []}
       reviews={productData.reviews || []}
+      questions={productData.questions || []}
+      reviewSummary={productData.reviewSummary || null}
     />
   );
 }

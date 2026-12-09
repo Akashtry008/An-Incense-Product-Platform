@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Link from '@/components/common/Link';
 import { useLocation } from 'react-router-dom';
+import { useAuth } from '@/context/AuthContext';
+import { getAdminAuthHeaders } from '@/lib/utils';
 import {
   LayoutDashboard,
   Package,
@@ -24,7 +26,83 @@ import {
 
 export default function AdminLayout({ children }) {
   const { pathname } = useLocation();
+  const { user, openAuthModal, isCheckingAuth } = useAuth();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+  const isAdminRole = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
+
+  // Scoped admin fetch header injector so all /api/admin/* calls carry Bearer token + dev fallback cleanly
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.fetch) return undefined;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init = {}) => {
+      try {
+        const url = typeof input === 'string' ? input : input?.url || '';
+        if (url.includes('/api/admin/')) {
+          const isFormData = init?.body instanceof FormData;
+          const baseHeaders = getAdminAuthHeaders();
+          if (isFormData) delete baseHeaders['Content-Type'];
+          const merged = new Headers(baseHeaders);
+          if (init.headers) {
+            new Headers(init.headers).forEach((v, k) => merged.set(k, v));
+          }
+          if (isFormData) merged.delete('Content-Type');
+          return origFetch(input, { ...init, headers: merged });
+        }
+      } catch {}
+      return origFetch(input, init);
+    };
+    return () => {
+      window.fetch = origFetch;
+    };
+  }, []);
+
+  if (!isLocalHost && !isCheckingAuth && !isAdminRole) {
+    return (
+      <div
+        style={{
+          minHeight: '80vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '24px',
+          backgroundColor: '#F8F6F0',
+        }}
+      >
+        <div
+          style={{
+            maxWidth: '420px',
+            width: '100%',
+            backgroundColor: '#FFF',
+            border: '1px solid #E8DAC5',
+            borderRadius: '16px',
+            padding: '32px',
+            textAlign: 'center',
+            boxShadow: '0 16px 40px rgba(28, 25, 23, 0.08)',
+          }}
+        >
+          <ShieldCheck size={38} color="#C8822A" style={{ margin: '0 auto 12px' }} />
+          <h2 style={{ fontFamily: 'Georgia, serif', fontSize: '1.45rem', marginBottom: '8px', color: '#1C1917' }}>
+            Admin Access Required
+          </h2>
+          <p style={{ fontSize: '0.88rem', color: '#6B635B', marginBottom: '20px', lineHeight: 1.5 }}>
+            Sign in with your VedaPavitra Administrator account to manage orders, inventory, promotions, and content.
+          </p>
+          <button
+            type="button"
+            onClick={() => openAuthModal({ mode: 'email-login', redirectTo: pathname })}
+            className="btn btn-primary"
+            style={{ width: '100%', padding: '11px' }}
+          >
+            Sign In as Administrator
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const navLinks = [
     { href: '/admin', label: 'Overview & KPIs', icon: LayoutDashboard },

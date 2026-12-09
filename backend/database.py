@@ -37,6 +37,10 @@ email_logs_col = db["email_logs"]
 reset_codes_col = db["reset_codes"]
 sections_col = db["sections"]
 policies_col = db["policies"]
+product_questions_col = db["product_questions"]
+permanent_offers_col = db["permanent_offers"]
+subscriptions_col = db["subscriptions"]
+stock_alerts_col = db["stock_alerts"]
 
 def get_sync_db():
     sync_client = pymongo.MongoClient(MONGO_URI)

@@ -1,96 +1,78 @@
 import React, { useState } from 'react';
 import Link from '@/components/common/Link';
 import { ArrowRight } from 'lucide-react';
+import { computeBalancedGridSpans } from '@/lib/gridUtils';
 
-function CategoryBox({ cat }) {
-  const [tilt, setTilt] = useState({ x: 0, y: 0 });
+function CategoryBox({ cat, spanStyle }) {
   const [isHovered, setIsHovered] = useState(false);
-
-  const handleMouseMove = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const clientX = e.clientX ?? e.touches?.[0]?.clientX ?? 0;
-    const clientY = e.clientY ?? e.touches?.[0]?.clientY ?? 0;
-    const x = (clientX - rect.left) / rect.width - 0.5;
-    const y = (clientY - rect.top) / rect.height - 0.5;
-    setTilt({ x: -y * 10, y: x * 10 });
-    setIsHovered(true);
-  };
-
-  const handleMouseLeave = () => {
-    setTilt({ x: 0, y: 0 });
-    setIsHovered(false);
-  };
 
   return (
     <Link
       href={`/collections/${cat.slug}`}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
-      onTouchMove={handleMouseMove}
-      onTouchEnd={handleMouseLeave}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      className="category-box-card"
       style={{
+        ...spanStyle,
         position: 'relative',
-        height: '190px', // Small, compact box size as requested
         borderRadius: '16px',
         overflow: 'hidden',
         display: 'block',
         textDecoration: 'none',
-        transform: isHovered
-          ? `perspective(800px) rotateX(${tilt.x}deg) rotateY(${tilt.y}deg) translateY(-4px)`
-          : 'perspective(800px) rotateX(0deg) rotateY(0deg) translateY(0)',
-        transition: isHovered ? 'transform 0.08s ease-out' : 'transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
-        transformStyle: 'preserve-3d',
-        border: isHovered ? '1.5px solid #C8822A' : '1px solid #EAE3D6',
+        border: isHovered ? '1px solid #C5892F' : '1px solid #EAE0D0',
         boxShadow: isHovered
-          ? '0 4px 8px -2px rgba(28, 25, 23, 0.08), 0 20px 42px -6px rgba(28, 25, 23, 0.18), 0 10px 22px -3px rgba(200, 130, 42, 0.24), 0 0 0 1.5px rgba(200, 130, 42, 0.45)'
-          : '0 2px 5px -1px rgba(28, 25, 23, 0.07), 0 8px 20px -3px rgba(28, 25, 23, 0.08), 0 14px 28px -6px rgba(200, 130, 42, 0.06), 0 0 0 1px rgba(200, 130, 42, 0.14)',
+          ? '0 10px 24px rgba(30, 25, 21, 0.1)'
+          : '0 1px 4px rgba(30, 25, 21, 0.04)',
+        transition: 'border-color 0.25s ease, box-shadow 0.25s ease, transform 0.25s ease',
+        transform: isHovered ? 'translateY(-3px)' : 'translateY(0)',
       }}
     >
       <img
-        src={cat.imageUrl}
-        alt={cat.name}
+        src={cat.imageUrl || 'https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&w=800&q=80'}
+        alt={cat.name || cat.title}
         loading="lazy"
         style={{
           width: '100%',
           height: '100%',
           objectFit: 'cover',
-          transform: isHovered ? 'scale(1.08)' : 'scale(1)',
-          transition: 'transform 0.5s ease',
+          transform: isHovered ? 'scale(1.05)' : 'scale(1)',
+          transition: 'transform 0.55s cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       />
-      {/* Dark Vignette Overlay */}
       <div
+        className="category-box-overlay"
         style={{
           position: 'absolute',
           inset: 0,
-          background: 'linear-gradient(to top, rgba(28, 25, 23, 0.88) 0%, rgba(28, 25, 23, 0.35) 60%, transparent 100%)',
+          background:
+            'linear-gradient(to top, rgba(24, 20, 17, 0.85) 0%, rgba(24, 20, 17, 0.25) 55%, transparent 100%)',
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'flex-end',
-          padding: '20px 22px',
-          color: '#FAF7F2',
-          transform: 'translateZ(20px)',
+          padding: '20px',
+          color: '#FFFFFF',
         }}
       >
         <h3
           style={{
-            fontFamily: 'Georgia, serif',
-            fontSize: '1.15rem',
+            fontFamily: 'var(--font-serif)',
+            fontSize: '1.25rem',
             margin: '0 0 4px',
-            color: '#FAF7F2',
+            color: '#FFFFFF',
             fontWeight: 600,
+            lineHeight: 1.25,
           }}
         >
-          {cat.name}
+          {cat.name || cat.title}
         </h3>
         <p
           style={{
             fontSize: '0.78rem',
-            color: '#E09C48',
+            color: '#E6C285',
             display: 'inline-flex',
             alignItems: 'center',
             gap: '5px',
-            fontWeight: 600,
+            fontWeight: 500,
             margin: 0,
             transform: isHovered ? 'translateX(3px)' : 'translateX(0)',
             transition: 'transform 0.2s ease',
@@ -106,39 +88,36 @@ function CategoryBox({ cat }) {
 export default function CategoryGrid({ categories, title, subtitle }) {
   if (!categories || categories.length === 0) return null;
 
+  const gridSpans = computeBalancedGridSpans(categories.length, {
+    desktopMax: 5,
+    tabletMax: 3,
+    mobileMax: 2,
+  });
+
   return (
-    <section style={{ padding: '56px 0', backgroundColor: '#FAF7F2' }} aria-labelledby="cat-heading">
+    <section style={{ padding: '64px 0', backgroundColor: '#FBF9F5' }} aria-labelledby="cat-heading">
       <div className="container">
-        {/* Header - circled pill badge removed as requested */}
-        <div style={{ textAlign: 'center', maxWidth: '640px', margin: '0 auto 36px' }}>
+        <div style={{ textAlign: 'center', maxWidth: '620px', margin: '0 auto 36px' }}>
           <h2
             id="cat-heading"
+            className="heading-display"
             style={{
-              fontFamily: 'Georgia, serif',
-              fontSize: 'clamp(1.85rem, 3vw, 2.35rem)',
-              color: '#1C1917',
-              marginBottom: '10px',
+              fontSize: 'clamp(1.85rem, 3vw, 2.4rem)',
+              color: '#1E1915',
+              fontWeight: 600,
+              marginBottom: '8px',
             }}
           >
             {title || 'Explore By Sacred Ritual'}
           </h2>
-          <p style={{ color: '#6B635B', fontSize: '0.975rem', lineHeight: 1.5, margin: 0 }}>
+          <p style={{ color: '#6E655E', fontSize: '0.95rem', lineHeight: 1.55, margin: 0 }}>
             {subtitle || 'Pure formulations created for every devotional moment of your day'}
           </p>
         </div>
 
-        {/* Small, compact 3D interactive boxes grid */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-            gap: '20px',
-            maxWidth: '1200px',
-            margin: '0 auto',
-          }}
-        >
-          {categories.map((cat) => (
-            <CategoryBox key={cat.id || cat.slug} cat={cat} />
+        <div className="storefront-category-grid">
+          {categories.map((cat, idx) => (
+            <CategoryBox key={cat.id || cat.slug} cat={cat} spanStyle={gridSpans[idx]} />
           ))}
         </div>
       </div>

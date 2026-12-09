@@ -3,53 +3,51 @@ import Link from '@/components/common/Link';
 
 export default function HeroSlider({ slides }) {
   const [current, setCurrent] = useState(0);
-  const [tilt, setTilt] = useState({ x: 0, y: 0 });
 
   useEffect(() => {
     if (!slides || slides.length <= 1) return;
     const interval = setInterval(() => {
       setCurrent((prev) => (prev + 1) % slides.length);
-    }, 2000);
+    }, 5500);
     return () => clearInterval(interval);
   }, [slides]);
-
-  const handleMouseMove = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = (e.clientX - rect.left) / rect.width - 0.5;
-    const y = (e.clientY - rect.top) / rect.height - 0.5;
-    setTilt({ x: -y * 8, y: x * 8 });
-  };
-
-  const handleMouseLeave = () => {
-    setTilt({ x: 0, y: 0 });
-  };
 
   if (!slides || slides.length === 0) return null;
 
   const slide = slides[current];
+  const heroBgImage = slide.desktopImage || slide.imageUrl || slide.image || '';
+  const desktopHeight = Number(slide.desktopHeight) || 520;
+  const mobileHeight = Number(slide.mobileHeight) || 360;
+  const isBoxed = slide.containerMode === 'boxed';
+  const boxMaxWidth = Number(slide.maxWidth) || 1240;
+  const radius = Number(slide.borderRadius) || 0;
+  const objectFit = slide.objectFit === 'contain' ? 'contain' : 'cover';
+  const objectPosition = slide.objectPosition || 'center';
 
   return (
     <section
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
+      className="hero-section-responsive"
       style={{
+        '--hero-desktop-height': `${desktopHeight}px`,
+        '--hero-mobile-height': `${mobileHeight}px`,
         position: 'relative',
-        backgroundColor: '#1C1917',
-        color: '#FAF7F2',
+        backgroundColor: '#191614',
+        color: '#FBF9F5',
         overflow: 'hidden',
-        minHeight: '520px',
         display: 'flex',
         alignItems: 'center',
-        perspective: '1200px',
+        maxWidth: isBoxed ? `${boxMaxWidth}px` : '100%',
+        margin: isBoxed ? '16px auto' : '0',
+        borderRadius: isBoxed ? `${radius || 20}px` : `${radius}px`,
       }}
       aria-label="Featured Collections"
     >
-      {/* Background Media (Image or Video) with Smooth Crossfade & Dark Vignette Overlay */}
+      {/* Background Media (Image or Video) */}
       {slide.mediaType === 'video' || slide.videoUrl ? (
         <video
           key={slide.videoUrl || current}
           src={slide.videoUrl}
-          poster={slide.desktopImage}
+          poster={heroBgImage}
           autoPlay
           loop
           muted
@@ -59,100 +57,73 @@ export default function HeroSlider({ slides }) {
             inset: 0,
             width: '100%',
             height: '100%',
-            objectFit: 'cover',
-            opacity: 0.45,
+            objectFit,
+            objectPosition,
+            opacity: 0.5,
             transition: 'opacity 0.8s ease-in-out',
-            transform: `scale(1.05) translate(${tilt.y * 1.5}px, ${tilt.x * 1.5}px)`,
           }}
         />
       ) : (
         <div
-          key={slide.desktopImage || current}
+          key={heroBgImage || current}
           style={{
             position: 'absolute',
             inset: 0,
-            backgroundImage: `url(${slide.desktopImage})`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            opacity: 0.38,
-            transition: 'all 0.8s ease-in-out',
+            backgroundImage: heroBgImage ? `url(${heroBgImage})` : 'none',
+            backgroundSize: objectFit,
+            backgroundPosition: objectPosition,
+            backgroundRepeat: 'no-repeat',
+            opacity: 0.45,
+            transition: 'opacity 0.8s ease-in-out',
             animation: 'fadeIn 0.8s ease-in-out',
-            transform: `scale(1.05) translate(${tilt.y * 1.5}px, ${tilt.x * 1.5}px)`,
           }}
         />
       )}
+
+      {/* Editorial Gradient Scrim */}
       <div
         style={{
           position: 'absolute',
           inset: 0,
-          background: 'linear-gradient(to right, rgba(28, 25, 23, 0.92) 0%, rgba(28, 25, 23, 0.65) 60%, rgba(28, 25, 23, 0.3) 100%)',
+          background:
+            'linear-gradient(90deg, rgba(22, 18, 15, 0.90) 0%, rgba(22, 18, 15, 0.62) 55%, rgba(22, 18, 15, 0.25) 100%)',
         }}
       />
 
-      {/* Floating 3D Sacred Sparkles & Embers */}
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          pointerEvents: 'none',
-          overflow: 'hidden',
-        }}
-      >
-        <span
-          style={{
-            position: 'absolute',
-            top: '25%',
-            right: '18%',
-            width: '6px',
-            height: '6px',
-            borderRadius: '50%',
-            backgroundColor: '#F59E0B',
-            boxShadow: '0 0 16px #F59E0B',
-            animation: 'pingRing 4s infinite',
-            opacity: 0.6,
-          }}
-        />
-        <span
-          style={{
-            position: 'absolute',
-            bottom: '30%',
-            right: '32%',
-            width: '4px',
-            height: '4px',
-            borderRadius: '50%',
-            backgroundColor: '#FEF08A',
-            boxShadow: '0 0 12px #FEF08A',
-            animation: 'pingRing 3s infinite 1s',
-            opacity: 0.5,
-          }}
-        />
-      </div>
-
-      {/* Content with 3D Depth */}
+      {/* Editorial Content */}
       <div
         className="container"
         style={{
           position: 'relative',
           zIndex: 10,
-          padding: '64px 24px',
-          transform: `perspective(1000px) rotateX(${tilt.x}deg) rotateY(${tilt.y}deg)`,
-          transition: 'transform 0.15s ease-out',
-          transformStyle: 'preserve-3d',
+          padding: '72px 24px',
         }}
       >
-        <div style={{ maxWidth: '640px' }}>
-          {/* Circled badge removed as requested */}
+        <div style={{ maxWidth: '620px' }}>
+          {slide.badge && (
+            <p
+              style={{
+                fontSize: '0.75rem',
+                textTransform: 'uppercase',
+                letterSpacing: '0.16em',
+                color: '#E0B46E',
+                fontWeight: 600,
+                marginBottom: '14px',
+              }}
+            >
+              {slide.badge}
+            </p>
+          )}
 
           <h2
             style={{
-              fontFamily: 'Georgia, serif',
-              fontSize: 'clamp(2rem, 4vw, 3.25rem)',
-              lineHeight: 1.15,
-              fontWeight: 'normal',
+              fontFamily: 'var(--font-serif)',
+              fontSize: 'clamp(2.2rem, 4.2vw, 3.5rem)',
+              lineHeight: 1.12,
+              fontWeight: 600,
+              letterSpacing: '-0.015em',
               marginBottom: '18px',
-              color: '#FFF',
-              textShadow: '0 4px 20px rgba(0,0,0,0.4)',
-              transform: 'translateZ(25px)',
+              color: '#FFFFFF',
             }}
           >
             {slide.heading}
@@ -160,11 +131,11 @@ export default function HeroSlider({ slides }) {
 
           <p
             style={{
-              fontSize: 'clamp(1rem, 1.5vw, 1.15rem)',
-              color: '#D4C9B8',
-              lineHeight: 1.6,
+              fontSize: 'clamp(0.98rem, 1.4vw, 1.1rem)',
+              color: '#DDD5C8',
+              lineHeight: 1.65,
               marginBottom: '32px',
-              transform: 'translateZ(15px)',
+              maxWidth: '520px',
             }}
           >
             {slide.subheading}
@@ -175,13 +146,12 @@ export default function HeroSlider({ slides }) {
               display: 'flex',
               flexWrap: 'wrap',
               gap: '14px',
-              transform: 'translateZ(30px)',
             }}
           >
             <Link
               href={slide.ctaLink}
               className="btn-primary"
-              style={{ fontSize: '1rem', padding: '14px 28px' }}
+              style={{ fontSize: '0.94rem', padding: '13px 30px' }}
             >
               {slide.ctaText}
             </Link>
@@ -191,10 +161,10 @@ export default function HeroSlider({ slides }) {
                 href={slide.secondaryCtaLink}
                 className="btn-secondary"
                 style={{
-                  fontSize: '1rem',
-                  padding: '14px 28px',
-                  borderColor: 'rgba(255, 255, 255, 0.4)',
-                  color: '#FFF',
+                  fontSize: '0.94rem',
+                  padding: '13px 28px',
+                  borderColor: 'rgba(255, 255, 255, 0.45)',
+                  color: '#FFFFFF',
                 }}
               >
                 {slide.secondaryCtaText}
@@ -204,7 +174,7 @@ export default function HeroSlider({ slides }) {
         </div>
       </div>
 
-      {/* Dots Indicator */}
+      {/* Minimal Dots Indicator */}
       {slides.length > 1 && (
         <div
           style={{
@@ -220,13 +190,14 @@ export default function HeroSlider({ slides }) {
           {slides.map((_, idx) => (
             <button
               key={idx}
+              type="button"
               onClick={() => setCurrent(idx)}
               aria-label={`Go to slide ${idx + 1}`}
               style={{
-                width: current === idx ? '28px' : '8px',
+                width: current === idx ? '26px' : '8px',
                 height: '8px',
-                borderRadius: '4px',
-                backgroundColor: current === idx ? '#C8822A' : 'rgba(255, 255, 255, 0.4)',
+                borderRadius: '9999px',
+                backgroundColor: current === idx ? '#C5892F' : 'rgba(255, 255, 255, 0.4)',
                 border: 'none',
                 transition: 'all 0.3s ease',
                 cursor: 'pointer',

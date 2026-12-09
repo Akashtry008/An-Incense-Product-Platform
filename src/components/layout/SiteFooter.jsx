@@ -9,6 +9,13 @@ export default function SiteFooter() {
   const [email, setEmail] = useState('');
   const [isSubscribing, setIsSubscribing] = useState(false);
   const [settings, setSettings] = useState(null);
+  const [catalogLinks, setCatalogLinks] = useState([
+    { slug: 'bambooless-incense-sticks', name: 'Bambooless Incense Sticks' },
+    { slug: 'organic-havan-cups', name: 'Organic Havan Cups' },
+    { slug: 'charcoal-free-dhoop-cones', name: 'Charcoal-Free Dhoop Cones' },
+    { slug: 'alcohol-free-attar-sprays', name: 'Alcohol-Free Attar Sprays' },
+    { slug: 'curated-puja-combos', name: 'Curated Combos & Gift Sets' },
+  ]);
   const { showToast } = useToast();
 
   useEffect(() => {
@@ -16,6 +23,15 @@ export default function SiteFooter() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) setSettings(data);
+      })
+      .catch(() => {});
+
+    fetch('/api/categories')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.categories?.length > 0) {
+          setCatalogLinks(data.categories.slice(0, 6));
+        }
       })
       .catch(() => {});
   }, []);
@@ -33,10 +49,10 @@ export default function SiteFooter() {
       });
       const data = await res.json();
       if (data.success) {
-        showToast('Welcome to the VedaPavitra Spiritual Circle! Use coupon VEDIC10 for 10% off.', 'success');
+        showToast(data.message || 'Welcome to the VedaPavitra Community! Use coupon VEDIC10 for 10% off.', 'success');
         setEmail('');
       } else {
-        showToast(data.error?.message || 'Subscription failed', 'error');
+        showToast(data.detail || data.error?.message || 'Subscription failed', 'error');
       }
     } catch {
       showToast('Welcome to the VedaPavitra Spiritual Circle! Use coupon VEDIC10 for 10% off.', 'success');
@@ -51,27 +67,18 @@ export default function SiteFooter() {
       {/* 1. Infinite Moving Line (Marquee) at Bottom Side */}
       <InfiniteMarquee />
 
-      {/* 2. Purity Guarantees Trust Pillars on #FAF7F2 */}
+      {/* 2. Purity Guarantees Trust Pillars */}
       <section
         className="footer-trust-strip"
         aria-label="VedaPavitra Purity Guarantees"
         style={{
-          backgroundColor: '#FAF7F2',
-          borderTop: '1px solid #EAE3D6',
-          borderBottom: '1px solid #EAE3D6',
-          padding: '40px 0',
+          backgroundColor: 'var(--bg-sand)',
+          padding: '36px 0',
         }}
       >
         <div className="container">
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-              gap: '24px',
-              alignItems: 'center',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+          <div className="storefront-trust-grid">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <div
                 style={{
                   width: '46px',
@@ -141,7 +148,7 @@ export default function SiteFooter() {
                   Pan-India Express Dispatch
                 </h5>
                 <p style={{ color: '#6B635B', fontSize: '0.8rem', margin: 0 }}>
-                  Free shipping on prepaid orders over ₹499
+                  Free shipping on prepaid orders over ₹{settings?.freeShippingThreshold || 499}
                 </p>
               </div>
             </div>
@@ -174,46 +181,34 @@ export default function SiteFooter() {
         </div>
       </section>
 
-      {/* 3. Professional Luxury Footer with Animated Wave Lining Background */}
+      {/* 3. Classic Heritage Footer */}
       <footer className="site-footer-professional">
-        {/* Animated Sacred Topographic Wave Lining Layer */}
         <FooterWaveLining />
 
-        {/* Subtle Animated Gold Dust Overlay */}
-        <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden' }}>
-          <span style={{ position: 'absolute', top: '20%', left: '15%', width: '3px', height: '3px', borderRadius: '50%', backgroundColor: '#FEF08A', boxShadow: '0 0 10px #FEF08A', animation: 'goldDustFloat 6s infinite' }} />
-          <span style={{ position: 'absolute', top: '65%', left: '35%', width: '2px', height: '2px', borderRadius: '50%', backgroundColor: '#C8822A', boxShadow: '0 0 8px #C8822A', animation: 'goldDustFloat 8s infinite 2s' }} />
-          <span style={{ position: 'absolute', top: '40%', right: '25%', width: '4px', height: '4px', borderRadius: '50%', backgroundColor: '#FEF08A', boxShadow: '0 0 12px #FEF08A', animation: 'goldDustFloat 7s infinite 1s' }} />
-          <span style={{ position: 'absolute', top: '80%', right: '12%', width: '3px', height: '3px', borderRadius: '50%', backgroundColor: '#C8822A', boxShadow: '0 0 8px #C8822A', animation: 'goldDustFloat 9s infinite 3s' }} />
-        </div>
-
-        <div className="container" style={{ position: 'relative', zIndex: 1, padding: '72px 24px 32px' }}>
+        <div className="container" style={{ position: 'relative', zIndex: 1, padding: '64px 24px 28px' }}>
           {/* Top Newsletter & Welcome Gift Card */}
           <div
             style={{
-              backgroundColor: 'rgba(35, 28, 23, 0.75)',
-              border: '1px solid rgba(200, 130, 42, 0.35)',
-              borderRadius: '20px',
-              padding: '36px clamp(20px, 4vw, 44px)',
-              marginBottom: '64px',
-              backdropFilter: 'blur(10px)',
-              WebkitBackdropFilter: 'blur(10px)',
+              backgroundColor: 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid rgba(224, 180, 110, 0.25)',
+              borderRadius: '14px',
+              padding: '32px clamp(20px, 4vw, 40px)',
+              marginBottom: '56px',
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-              gap: '28px',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))',
+              gap: '24px',
               alignItems: 'center',
-              boxShadow: '0 12px 36px rgba(0,0,0,0.25)',
             }}
           >
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#FEF08A', fontSize: '0.8rem', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: '8px' }}>
-                Devotee Inner Circle
+              <div style={{ color: '#E0B46E', fontSize: '0.72rem', fontWeight: 600, letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: '6px' }}>
+                Join Our Community
               </div>
-              <h3 style={{ fontFamily: 'Georgia, serif', fontSize: 'clamp(1.35rem, 2.2vw, 1.75rem)', color: '#FFF', margin: '0 0 8px', fontWeight: 600 }}>
+              <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: 'clamp(1.45rem, 2.2vw, 1.85rem)', color: '#FFF', margin: '0 0 6px', fontWeight: 600 }}>
                 Join 25,000+ Sacred Households
               </h3>
-              <p style={{ color: '#BDB3A6', fontSize: '0.9rem', margin: 0, lineHeight: 1.5 }}>
-                Receive auspicious muhurat alerts, temple puja vidhis, and seasonal formulations. Get 10% off with coupon <strong style={{ color: '#FEF08A' }}>VEDIC10</strong>.
+              <p style={{ color: '#BDB3A6', fontSize: '0.88rem', margin: 0, lineHeight: 1.55 }}>
+                Get weekly digests, new product launch alerts, fresh collections &amp; special offers in your inbox. Use <strong style={{ color: '#E0B46E' }}>VEDIC10</strong> for 10% off.
               </p>
             </div>
 
@@ -254,23 +249,16 @@ export default function SiteFooter() {
                   flexShrink: 0,
                 }}
               >
-                <span>{isSubscribing ? 'Joining...' : 'Join Circle'}</span>
+                <span>{isSubscribing ? 'Joining...' : 'Join Now'}</span>
                 <Send size={15} />
               </button>
             </form>
           </div>
 
           {/* 4 Professional Columns */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
-              gap: '40px',
-              marginBottom: '56px',
-            }}
-          >
+          <div className="storefront-footer-links-grid">
             {/* Column 1: Brand Heritage & Contact */}
-            <div>
+            <div className="storefront-footer-brand-col">
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px' }}>
                 {settings?.brandLogo ? (
                   <img
@@ -340,22 +328,24 @@ export default function SiteFooter() {
 
             {/* Column 2: Sacred Catalog */}
             <div>
-              <h5 style={{ color: '#FEF08A', fontSize: '0.95rem', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '18px', borderBottom: '1px solid rgba(200, 130, 42, 0.25)', paddingBottom: '8px' }}>
+              <h5 style={{ color: '#E0B46E', fontSize: '0.82rem', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: '16px', borderBottom: '1px solid rgba(224, 180, 110, 0.2)', paddingBottom: '8px' }}>
                 Sacred Catalog
               </h5>
               <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '11px', fontSize: '0.8875rem' }}>
-                <li><Link href="/collections/bambooless-incense-sticks" style={{ color: '#D4C9B8', textDecoration: 'none', transition: 'color 0.2s' }}>Bambooless Incense Sticks</Link></li>
-                <li><Link href="/collections/organic-havan-cups" style={{ color: '#D4C9B8', textDecoration: 'none', transition: 'color 0.2s' }}>Desi Cow Ghee Havan Cups</Link></li>
-                <li><Link href="/collections/charcoal-free-dhoop-cones" style={{ color: '#D4C9B8', textDecoration: 'none', transition: 'color 0.2s' }}>Charcoal-Free Dhoop Cones</Link></li>
-                <li><Link href="/collections/alcohol-free-attar-sprays" style={{ color: '#D4C9B8', textDecoration: 'none', transition: 'color 0.2s' }}>Hydro-Distilled Attar Sprays</Link></li>
-                <li><Link href="/collections/curated-puja-combos" style={{ color: '#D4C9B8', textDecoration: 'none', transition: 'color 0.2s' }}>Curated Vedic Gift Hampers</Link></li>
+                {catalogLinks.map((cat) => (
+                  <li key={cat.slug || cat.id}>
+                    <Link href={`/collections/${cat.slug}`} style={{ color: '#D4C9B8', textDecoration: 'none', transition: 'color 0.2s' }}>
+                      {cat.name || cat.title}
+                    </Link>
+                  </li>
+                ))}
                 <li><Link href="/collections/bestsellers" style={{ color: '#D4C9B8', textDecoration: 'none', transition: 'color 0.2s' }}>Temple & Mandir Bestsellers</Link></li>
               </ul>
             </div>
 
             {/* Column 3: Gandhashastra & Seva */}
             <div>
-              <h5 style={{ color: '#FEF08A', fontSize: '0.95rem', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '18px', borderBottom: '1px solid rgba(200, 130, 42, 0.25)', paddingBottom: '8px' }}>
+              <h5 style={{ color: '#E0B46E', fontSize: '0.82rem', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: '16px', borderBottom: '1px solid rgba(224, 180, 110, 0.2)', paddingBottom: '8px' }}>
                 Gandhashastra & Seva
               </h5>
               <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '11px', fontSize: '0.8875rem' }}>
@@ -370,7 +360,7 @@ export default function SiteFooter() {
 
             {/* Column 4: Devotee Care & Trust */}
             <div>
-              <h5 style={{ color: '#FEF08A', fontSize: '0.95rem', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '18px', borderBottom: '1px solid rgba(200, 130, 42, 0.25)', paddingBottom: '8px' }}>
+              <h5 style={{ color: '#E0B46E', fontSize: '0.82rem', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: '16px', borderBottom: '1px solid rgba(224, 180, 110, 0.2)', paddingBottom: '8px' }}>
                 Devotee Care
               </h5>
               <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '11px', fontSize: '0.8875rem' }}>

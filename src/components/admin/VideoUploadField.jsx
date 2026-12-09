@@ -54,8 +54,13 @@ export default function VideoUploadField({
       const formData = new FormData();
       formData.append('file', file);
 
+      const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+      const uploadHeaders = { 'X-Dev-Admin': 'true' };
+      if (token) uploadHeaders.Authorization = `Bearer ${token}`;
+
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
+        headers: uploadHeaders,
         body: formData,
       });
 

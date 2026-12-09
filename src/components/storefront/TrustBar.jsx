@@ -14,13 +14,7 @@ export default function TrustBar({ badges }) {
   return (
     <div className="trust-bar" role="region" aria-label="Brand Guarantees">
       <div className="container">
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-            gap: '24px',
-          }}
-        >
+        <div className="storefront-trust-grid">
           {badges.map((b, idx) => {
             const Icon = ICON_MAP[b.icon] || Award;
             return (

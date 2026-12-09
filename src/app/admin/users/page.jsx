@@ -25,7 +25,7 @@ import {
 import { useToast } from '@/context/ToastContext';
 
 export default function AdminUsersPage() {
-  const { showToast } = useToast();
+  const { showToast, showAlert } = useToast();
   const [users, setUsers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -162,18 +162,26 @@ export default function AdminUsersPage() {
     }
   };
 
-  const handleDeleteUser = async (userId, email) => {
-    if (!window.confirm(`Permanently delete account for ${email}? This cannot be undone.`)) return;
-    try {
-      const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
-      if (res.ok) {
-        showToast?.(`User ${email} permanently removed.`, 'success');
-        setUsers((prev) => prev.filter((u) => u.id !== userId));
-        if (selectedUser?.id === userId) setSelectedUser(null);
-      }
-    } catch (e) {
-      showToast?.('Failed to delete user', 'error');
-    }
+  const handleDeleteUser = (userId, email) => {
+    showAlert({
+      title: 'Delete User Account',
+      message: `Permanently delete account for ${email}? This cannot be undone.`,
+      type: 'danger',
+      confirmText: 'Delete Account',
+      cancelText: 'Cancel',
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
+          if (res.ok) {
+            showToast?.(`User ${email} permanently removed.`, 'success');
+            setUsers((prev) => prev.filter((u) => u.id !== userId));
+            if (selectedUser?.id === userId) setSelectedUser(null);
+          }
+        } catch (e) {
+          showToast?.('Failed to delete user', 'error');
+        }
+      },
+    });
   };
 
   const filteredUsers = users.filter((u) => {
@@ -311,12 +319,12 @@ export default function AdminUsersPage() {
               <thead>
                 <tr style={{ backgroundColor: '#FAF7F2', borderBottom: '1.5px solid #EAE3D6', color: '#44403C' }}>
                   <th style={{ padding: '14px 18px', fontWeight: 600 }}>Devotee Name</th>
-                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Email Address</th>
-                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Role & Status</th>
-                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Device Logged In & IP</th>
-                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Password (Audit)</th>
-                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Orders Placed</th>
-                  <th style={{ padding: '14px 18px', fontWeight: 600, textAlign: 'right' }}>Security Actions</th>
+                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Mobile Number &amp; Email</th>
+                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Role &amp; Status</th>
+                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Device Logged In &amp; IP</th>
+                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Auth / Password</th>
+                  <th style={{ padding: '14px 18px', fontWeight: 600 }}>Orders</th>
+                  <th style={{ padding: '14px 18px', fontWeight: 600, textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -344,8 +352,15 @@ export default function AdminUsersPage() {
                       </td>
 
                       <td style={{ padding: '14px 18px', color: '#44403C' }}>
-                        <div>{u.email}</div>
-                        {u.phone && <div style={{ fontSize: '0.72rem', color: '#78716C' }}>+91 {u.phone}</div>}
+                        {u.phone && (
+                          <div style={{ fontWeight: 700, color: '#1C1917', fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                            <Smartphone size={13} color="#C8822A" />
+                            <span>{String(u.phone).startsWith('+') ? u.phone : `+91 ${u.phone}`}</span>
+                          </div>
+                        )}
+                        <div style={{ fontSize: '0.76rem', color: u.phone ? '#6B635B' : '#1C1917', marginTop: u.phone ? '2px' : 0 }}>
+                          {u.email && !u.email.endsWith('@mobile.vedapavitra.com') ? u.email : u.phone ? 'Registered via Mobile' : '—'}
+                        </div>
                       </td>
 
                       <td style={{ padding: '14px 18px' }}>
@@ -396,17 +411,33 @@ export default function AdminUsersPage() {
                       </td>
 
                       <td style={{ padding: '14px 18px', fontFamily: 'monospace', color: '#B45309' }}>
-                        <span
-                          style={{
-                            backgroundColor: '#FEF3C7',
-                            padding: '3px 8px',
-                            borderRadius: '4px',
-                            fontSize: '0.8rem',
-                            fontWeight: 600,
-                          }}
-                        >
-                          {u.password || 'vedic123'}
-                        </span>
+                        {u.password ? (
+                          <span
+                            style={{
+                              backgroundColor: '#FEF3C7',
+                              padding: '3px 8px',
+                              borderRadius: '4px',
+                              fontSize: '0.8rem',
+                              fontWeight: 600,
+                            }}
+                          >
+                            {u.password}
+                          </span>
+                        ) : (
+                          <span
+                            style={{
+                              backgroundColor: '#F3F4F6',
+                              color: '#4B5563',
+                              padding: '3px 8px',
+                              borderRadius: '4px',
+                              fontSize: '0.72rem',
+                              fontFamily: 'inherit',
+                              fontWeight: 600,
+                            }}
+                          >
+                            Mobile Quick Auth
+                          </span>
+                        )}
                       </td>
 
                       <td style={{ padding: '14px 18px' }}>
@@ -525,7 +556,10 @@ export default function AdminUsersPage() {
                   </span>
                 </div>
                 <div style={{ fontSize: '0.8rem', color: '#D4C9B8', marginTop: '4px' }}>
-                  {selectedUser.email} • ID: {selectedUser.id}
+                  {selectedUser.phone ? (String(selectedUser.phone).startsWith('+') ? selectedUser.phone : `+91 ${selectedUser.phone}`) : ''}
+                  {selectedUser.phone && selectedUser.email && !selectedUser.email.endsWith('@mobile.vedapavitra.com') ? ' • ' : ''}
+                  {selectedUser.email && !selectedUser.email.endsWith('@mobile.vedapavitra.com') ? selectedUser.email : ''}
+                  {' '}• ID: {selectedUser.id}
                 </div>
               </div>
 

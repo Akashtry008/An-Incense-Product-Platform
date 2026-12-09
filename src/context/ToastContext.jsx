@@ -37,22 +37,24 @@ export function ToastProvider({ children }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // 2. Custom Platform Alert / Confirm Modal Dialog (Replaces Google/Browser native popups)
+  // 2. Custom Platform Alert / Confirm Modal Dialog (Replaces browser native popups)
   const showAlert = useCallback(({
     title = 'Sacred Notification',
     message,
-    type = 'info', // 'success', 'warning', 'error', 'info'
+    type = 'info', // 'success', 'warning', 'error', 'danger', 'info'
     confirmText = 'Understood',
-    cancelText = null,
+    cancelText,
     onConfirm = null,
     onCancel = null,
   }) => {
+    const resolvedCancelText =
+      cancelText === false ? null : cancelText || (onConfirm ? 'Cancel' : null);
     setAlertModal({
       title,
       message,
-      type,
+      type: type === 'danger' ? 'error' : type,
       confirmText,
-      cancelText,
+      cancelText: resolvedCancelText,
       onConfirm: () => {
         setAlertModal(null);
         if (onConfirm) onConfirm();
@@ -262,6 +264,9 @@ export function ToastProvider({ children }) {
                     padding: '8px 22px',
                     fontSize: '0.85rem',
                     borderRadius: '8px',
+                    ...(alertModal.type === 'error'
+                      ? { backgroundColor: '#DC2626', borderColor: '#DC2626', color: '#FFFFFF' }
+                      : {}),
                   }}
                 >
                   {alertModal.confirmText}

@@ -786,15 +786,14 @@ export default function InteractiveSacred3DDiya({ config }) {
               className="btn-primary"
               style={{
                 width: '100%',
-                padding: '14px 28px',
-                fontSize: '1rem',
-                fontWeight: 700,
+                padding: '13px 28px',
+                fontSize: '0.95rem',
+                fontWeight: 600,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '8px',
-                borderRadius: '10px',
-                boxShadow: '0 4px 18px rgba(200, 130, 42, 0.35)',
+                borderRadius: '9999px',
               }}
             >
               <ShoppingBag size={18} />

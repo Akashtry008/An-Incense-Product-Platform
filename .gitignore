@@ -42,3 +42,8 @@ yarn-error.log*
 .vscode/
 .idea/
 .tempmediaStorage/
+
+# Runtime uploads & local scratch notes
+backend/uploads/*
+!backend/uploads/.gitkeep
+next.txt

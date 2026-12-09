@@ -23,6 +23,7 @@ services:
     environment:
       - MONGO_URI=mongodb://mongodb:27017
       - DB_NAME=vedapavitra_db
+      - ENVIRONMENT=production
       - JWT_SECRET=vedapavitra-sacred-production-secret-key-108
       - ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
     depends_on:

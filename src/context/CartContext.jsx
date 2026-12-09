@@ -17,7 +17,19 @@ export function CartProvider({ children }) {
   });
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [cartNote, setCartNoteState] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return localStorage.getItem('vp_cart_note') || '';
+  });
   const { showToast } = useToast();
+
+  const setCartNote = useCallback((note) => {
+    setCartNoteState(note);
+    if (typeof window !== 'undefined') {
+      if (note) localStorage.setItem('vp_cart_note', note);
+      else localStorage.removeItem('vp_cart_note');
+    }
+  }, []);
 
   const getGuestToken = () => {
     if (typeof window === 'undefined') return 'gt_ssr';
@@ -65,16 +77,25 @@ export function CartProvider({ children }) {
     fetchCartData();
   }, [fetchCartData]);
 
-  const addToCart = async (productId, variantId, quantity = 1) => {
+  const addToCart = async (productId, variantId, quantity = 1, options = {}) => {
     setIsLoading(true);
     try {
       const token = getGuestToken();
       let handled = false;
+      const purchaseType = options?.purchaseType || 'ONE_TIME';
+      const cadenceDays = options?.cadenceDays || 30;
       try {
         const res = await fetch('/api/cart/items', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ guestToken: token, productId, variantId, quantity }),
+          body: JSON.stringify({
+            guestToken: token,
+            productId,
+            variantId,
+            quantity,
+            purchaseType,
+            cadenceDays,
+          }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -95,7 +116,12 @@ export function CartProvider({ children }) {
         setTotals(newTotals);
       }
 
-      showToast('Sacred item added to cart', 'success');
+      showToast(
+        purchaseType === 'SUBSCRIPTION'
+          ? `Added with Auto-Refill Every ${cadenceDays} Days (15% Saved)!`
+          : 'Sacred item added to cart',
+        'success'
+      );
       setIsDrawerOpen(true);
     } catch (err) {
       showToast(err.message || 'Error updating cart', 'error');
@@ -254,6 +280,36 @@ export function CartProvider({ children }) {
     }
   };
 
+  const addPermanentOfferBundle = async (offerId, items) => {
+    setIsLoading(true);
+    try {
+      const token = getGuestToken();
+      const res = await fetch('/api/cart/permanent-offer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestToken: token, offerId, items }),
+      });
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
+      if (res.ok && data.success && data.data) {
+        setCart(data.data.cart);
+        setTotals(data.data.totals);
+        setIsDrawerOpen(true);
+        return { success: true, message: data.message };
+      }
+      return { success: false, message: data.detail || data.message || `Could not add offer bundle (HTTP ${res.status}).` };
+    } catch {
+      return { success: false, message: 'Could not reach server to add bundle.' };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const itemCount =
     cart?.items?.filter((i) => !i.isGiftItem).reduce((sum, item) => sum + item.quantity, 0) || 0;
 
@@ -265,10 +321,13 @@ export function CartProvider({ children }) {
         itemCount,
         isDrawerOpen,
         isLoading,
+        cartNote,
+        setCartNote,
         openDrawer: () => setIsDrawerOpen(true),
         closeDrawer: () => setIsDrawerOpen(false),
         addToCart,
         addKitBundleToCart,
+        addPermanentOfferBundle,
         updateQuantity,
         removeItem,
         applyCoupon,

@@ -2,12 +2,14 @@ import os
 import re
 import uuid
 import base64
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any
 
 from fastapi import FastAPI, HTTPException, Query, Body, status, Request, Response, File, UploadFile, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import bcrypt
@@ -36,6 +38,18 @@ from database import (
     reset_codes_col,
     sections_col,
     policies_col,
+    product_questions_col,
+    permanent_offers_col,
+    subscriptions_col,
+    stock_alerts_col,
+)
+from email_service import (
+    get_newsletter_email_config,
+    send_community_welcome_email,
+    notify_subscribers_of_addition,
+    send_weekly_digest_to_subscribers,
+    send_custom_community_broadcast,
+    weekly_digest_scheduler_loop,
 )
 
 JWT_SECRET = os.getenv("JWT_SECRET", "vedapavitra-sacred-dev-jwt-secret-key-108")
@@ -51,7 +65,7 @@ UPLOADS_DIR = os.path.join(os.path.dirname(__file__), "uploads")
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=UPLOADS_DIR), name="uploads")
 
-# Enable CORS for React frontend (Vite default 5173, Next/preview 3000, 8000, and production Vercel/Render domains)
+# Enable CORS for React frontend (Vite default 5173, Next/preview 3000, 8000, and explicitly configured domains)
 ALLOWED_ORIGINS_ENV = os.getenv("ALLOWED_ORIGINS", "")
 if ALLOWED_ORIGINS_ENV:
     allowed_origins = [o.strip() for o in ALLOWED_ORIGINS_ENV.split(",") if o.strip()]
@@ -65,14 +79,25 @@ else:
         "http://127.0.0.1:8000",
     ]
 
+CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", "").strip() or None
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_origin_regex=r"https://.*\.vercel\.app|https://.*\.pages\.dev|https://.*\.onrender\.com|https://.*\.railway\.app",
+    allow_origin_regex=CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 from bson import ObjectId
@@ -167,21 +192,23 @@ async def require_admin_user(request: Request) -> Dict[str, Any]:
         if payload and payload.get("role") in ("ADMIN", "SUPER_ADMIN"):
             return payload
 
-    # 5. Localhost / Development fallback (prevents 403 when dev tests customer login and admin in same browser)
-    is_prod = os.getenv("NODE_ENV") == "production" or os.getenv("ENVIRONMENT") == "production"
-    dev_admin_header = request.headers.get("X-Dev-Admin")
-    client_host = request.client.host if request.client else ""
-    origin_header = request.headers.get("origin", "")
-    referer_header = request.headers.get("referer", "")
-    is_localhost = (
-        client_host in ("127.0.0.1", "localhost", "::1") or
-        "localhost" in origin_header or
-        "127.0.0.1" in origin_header or
-        "localhost" in referer_header or
-        "127.0.0.1" in referer_header
+    # 5. Direct loopback development fallback (only when non-production AND direct 127.0.0.1/::1 socket without proxy headers)
+    is_prod = (
+        os.getenv("NODE_ENV", "").lower() == "production"
+        or os.getenv("ENVIRONMENT", "").lower() == "production"
+        or os.getenv("ENV", "").lower() == "production"
+        or bool(os.getenv("RENDER"))
+        or bool(os.getenv("RAILWAY_ENVIRONMENT"))
+        or bool(os.getenv("VERCEL"))
+        or bool(os.getenv("FLY_APP_NAME"))
     )
+    client_host = request.client.host if request.client else ""
+    has_proxy_headers = bool(
+        request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
+    )
+    is_direct_loopback = client_host in ("127.0.0.1", "::1") and not has_proxy_headers
 
-    if not is_prod and (dev_admin_header == "true" or is_localhost):
+    if not is_prod and is_direct_loopback:
         return {
             "id": "user-admin",
             "role": "SUPER_ADMIN",
@@ -440,6 +467,115 @@ DEFAULT_POLICIES = {
 }
 
 
+DEFAULT_PERMANENT_OFFERS = [
+    {
+        "id": "offer-3-for-1099",
+        "code": "BUNDLE_3_1099_FREE_2",
+        "title": "Pick any 3 scents",
+        "subtitle": "Your 2 free bonus gifts are included",
+        "barLabel": "Any 3 packs ₹1,099",
+        "barText": "Any 3 packs ₹1,099",
+        "barSublabel": "+ a free attar spray + 2 free stands",
+        "barSubtext": "+ a free attar spray + 2 free stands",
+        "ctaText": "Choose my 3",
+        "modalHeading": "Pick any 3 scents",
+        "modalSubheading": "Your 2 free bonus gifts are included",
+        "requiredCount": 3,
+        "bundlePrice": 1099,
+        "allowFreeGifts": True,
+        "isEnabled": True,
+        "freeItems": [
+            {
+                "id": "free-gift-1",
+                "title": "100 ml Chandan Attar",
+                "subtitle": "Free",
+                "imageUrl": "https://images.unsplash.com/photo-1615397349754-cfa2066a298e?auto=format&fit=crop&w=400&q=80",
+                "image": "https://images.unsplash.com/photo-1615397349754-cfa2066a298e?auto=format&fit=crop&w=400&q=80",
+                "productId": "prod-kannauj-gulab-attar",
+                "variantId": "var-at-50",
+            },
+            {
+                "id": "free-gift-2",
+                "title": "2 Incense Stands",
+                "subtitle": "Free",
+                "imageUrl": "https://images.unsplash.com/photo-1602810318383-e386cc2a3ccf?auto=format&fit=crop&w=400&q=80",
+                "image": "https://images.unsplash.com/photo-1602810318383-e386cc2a3ccf?auto=format&fit=crop&w=400&q=80",
+                "productId": "prod-solid-brass-diya",
+                "variantId": "var-bd-01",
+            },
+        ],
+        "eligibleCategoryIds": [],
+        "eligibleProductIds": [],
+        "sortOrder": 1,
+    },
+    {
+        "id": "offer-3-for-999",
+        "code": "BUNDLE_3_999",
+        "title": "Pick any 3 products",
+        "subtitle": "All 3 sacred products just ₹999",
+        "barLabel": "Any 3 products ₹999",
+        "barText": "Any 3 products ₹999",
+        "barSublabel": "Pick any 3 favorites flat ₹999",
+        "barSubtext": "Pick any 3 favorites flat ₹999",
+        "ctaText": "Pick any 3",
+        "modalHeading": "Pick any 3 products",
+        "modalSubheading": "All 3 sacred products just ₹999",
+        "requiredCount": 3,
+        "bundlePrice": 999,
+        "allowFreeGifts": False,
+        "isEnabled": True,
+        "freeItems": [],
+        "eligibleCategoryIds": [],
+        "eligibleProductIds": [],
+        "sortOrder": 2,
+    },
+]
+
+
+def _normalize_permanent_offer(doc: Dict[str, Any]) -> Dict[str, Any]:
+    d = dict(doc)
+    bar_lbl = d.get("barLabel") or d.get("barText") or ""
+    bar_sub = d.get("barSublabel") or d.get("barSubtext") or ""
+    if d.get("id") == "offer-3-for-1099" and bar_sub == "+ 2 free bonus gifts included":
+        bar_sub = "+ a free attar spray + 2 free stands"
+    d["barLabel"] = bar_lbl
+    d["barText"] = bar_lbl
+    d["barSublabel"] = bar_sub
+    d["barSubtext"] = bar_sub
+    d["subtitle"] = d.get("subtitle") or d.get("modalSubheading") or ""
+    d["modalHeading"] = d.get("modalHeading") or d.get("title") or ""
+    d["modalSubheading"] = d["subtitle"]
+    norm_free = []
+    for fg in d.get("freeItems") or []:
+        if isinstance(fg, dict):
+            g = dict(fg)
+            img = g.get("imageUrl") or g.get("image") or ""
+            g["imageUrl"] = img
+            g["image"] = img
+            norm_free.append(g)
+    d["freeItems"] = norm_free
+    return d
+
+
+async def ensure_permanent_offers_seeded() -> List[Dict[str, Any]]:
+    offers = await permanent_offers_col.find({}).sort("sortOrder", 1).to_list(length=20)
+    if not offers:
+        for o in DEFAULT_PERMANENT_OFFERS:
+            doc = dict(o)
+            doc["updatedAt"] = datetime.now(timezone.utc).isoformat()
+            await permanent_offers_col.insert_one(doc)
+        offers = await permanent_offers_col.find({}).sort("sortOrder", 1).to_list(length=20)
+    else:
+        existing_ids = {o.get("id") for o in offers}
+        for o in DEFAULT_PERMANENT_OFFERS:
+            if o["id"] not in existing_ids:
+                doc = dict(o)
+                doc["updatedAt"] = datetime.now(timezone.utc).isoformat()
+                await permanent_offers_col.insert_one(doc)
+        offers = await permanent_offers_col.find({}).sort("sortOrder", 1).to_list(length=20)
+    return [_normalize_permanent_offer(o) for o in clean_mongo_docs(offers)]
+
+
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     try:
@@ -469,9 +605,23 @@ async def lifespan(app_instance: FastAPI):
                 seed_database()
             except Exception as se:
                 print(f"Auto-seed attempt on fresh database: {se}")
+
+        # 5. Permanent bundle offers auto-seeding
+        await ensure_permanent_offers_seeded()
     except Exception as e:
         print(f"Startup init error: {e}")
-    yield
+
+    stop_event = asyncio.Event()
+    digest_task = asyncio.create_task(weekly_digest_scheduler_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        digest_task.cancel()
+        try:
+            await digest_task
+        except asyncio.CancelledError:
+            pass
 
 app.router.lifespan_context = lifespan
 
@@ -542,12 +692,64 @@ async def record_welcome_email(email: str, first_name: str):
     return email_entry
 
 
+def _normalize_phone_fields(raw_phone: str) -> tuple[str, str]:
+    cleaned = str(raw_phone or "").strip()
+    digits = re.sub(r"\D", "", cleaned)
+    if digits.startswith("91") and len(digits) > 10:
+        digits = digits[-10:]
+    if len(digits) == 10:
+        return f"+91 {digits}", digits
+    return cleaned, digits
+
+
+def _extract_client_device(request: Request) -> tuple[str, str, str]:
+    ua = request.headers.get("user-agent", "Unknown Browser")
+    client_ip = (
+        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if request.client else "127.0.0.1")
+    )
+    os_name = (
+        "Windows" if "Windows" in ua
+        else ("macOS" if "Mac" in ua
+        else ("Android" if "Android" in ua
+        else ("iOS" if ("iPhone" in ua or "iPad" in ua) else "Linux")))
+    )
+    browser_name = (
+        "Edge" if "Edg" in ua
+        else ("Chrome" if "Chrome" in ua
+        else ("Safari" if "Safari" in ua
+        else ("Firefox" if "Firefox" in ua else "Browser")))
+    )
+    device_type = "Mobile" if ("Mobile" in ua or "Android" in ua or "iPhone" in ua) else "Desktop"
+    return ua, client_ip, f"{browser_name} on {os_name} ({device_type})"
+
+
+def _build_phone_order_clauses(phone: str, phone_digits: str) -> list[dict]:
+    clauses: list[dict] = []
+    if phone_digits and len(phone_digits) >= 10:
+        tail = re.escape(phone_digits[-10:])
+        regex = re.compile(f"{tail}$")
+        clauses.extend([
+            {"shippingAddress.phone": {"$regex": regex}},
+            {"guestPhone": {"$regex": regex}},
+            {"phone": {"$regex": regex}},
+        ])
+    elif phone:
+        clauses.extend([
+            {"shippingAddress.phone": phone},
+            {"guestPhone": phone},
+            {"phone": phone},
+        ])
+    return clauses
+
+
 @app.post("/api/auth/register")
-async def register_user(response: Response, payload: Dict[str, Any] = Body(...)):
+async def register_user(request: Request, response: Response, payload: Dict[str, Any] = Body(...)):
     first_name = (payload.get("firstName") or "").strip()
     last_name = (payload.get("lastName") or "").strip()
     email = (payload.get("email") or "").strip().lower()
-    phone = (payload.get("phone") or "").strip()
+    raw_phone = (payload.get("phone") or "").strip()
+    phone, phone_digits = _normalize_phone_fields(raw_phone)
     password = payload.get("password") or ""
 
     if not email or not password or not first_name:
@@ -569,6 +771,7 @@ async def register_user(response: Response, payload: Dict[str, Any] = Body(...))
 
     user_id = f"user-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
+    ua, client_ip, device_str = _extract_client_device(request)
     new_user = {
         "id": user_id,
         "email": email,
@@ -577,7 +780,13 @@ async def register_user(response: Response, payload: Dict[str, Any] = Body(...))
         "firstName": first_name,
         "lastName": last_name,
         "phone": phone,
+        "phoneDigits": phone_digits,
+        "registrationMethod": "EMAIL",
         "role": "CUSTOMER",
+        "status": "ACTIVE",
+        "lastDevice": device_str,
+        "lastLoginIp": client_ip,
+        "userAgent": ua,
         "isEmailVerified": True,
         "shippingAddress": {
             "fullName": f"{first_name} {last_name}".strip(),
@@ -739,6 +948,212 @@ async def login_user(request: Request, response: Response, payload: Dict[str, An
     }
 
 
+@app.post("/api/auth/phone")
+async def phone_login_or_register(request: Request, response: Response, payload: Dict[str, Any] = Body(...)):
+    raw_phone = str(payload.get("phone") or "").strip()
+    digits = re.sub(r"\D", "", raw_phone)
+    if digits.startswith("91") and len(digits) > 10:
+        digits = digits[-10:]
+
+    if len(digits) != 10:
+        raise HTTPException(status_code=400, detail="Please enter a valid 10-digit mobile number")
+
+    formatted_phone = f"+91 {digits}"
+    phone_regex = re.compile(f"{re.escape(digits)}$")
+    user = await users_col.find_one({
+        "$or": [
+            {"phone": digits},
+            {"phone": formatted_phone},
+            {"phone": f"+91{digits}"},
+            {"phone": {"$regex": phone_regex}},
+            {"shippingAddress.phone": {"$regex": phone_regex}},
+        ]
+    })
+
+    now = datetime.now(timezone.utc).isoformat()
+    notify_offers = bool(payload.get("notifyOffers", True))
+    ua, client_ip, device_str = _extract_client_device(request)
+
+    if user:
+        if user.get("status") in ("SUSPENDED", "BLOCKED"):
+            raise HTTPException(
+                status_code=403,
+                detail=f"This account has been {user.get('status').lower()} by the administrator.",
+            )
+        user_phone = user.get("phone") or formatted_phone
+        await users_col.update_one(
+            {"id": user["id"]},
+            {
+                "$set": {
+                    "phone": user_phone,
+                    "phoneDigits": digits,
+                    "lastLoginAt": now,
+                    "notifyOffers": notify_offers,
+                    "lastDevice": device_str,
+                    "lastLoginIp": client_ip,
+                    "userAgent": ua,
+                }
+            },
+        )
+        await log_user_activity(user["id"], user.get("email") or formatted_phone, "USER_LOGIN", f"Signed in via mobile {formatted_phone}")
+        token = create_jwt_token(user)
+        response.set_cookie(
+            key="vedapavitra_session",
+            value=token,
+            httponly=True,
+            max_age=60 * 60 * 24 * 7,
+            samesite="lax",
+            path="/",
+        )
+        return {
+            "success": True,
+            "message": "Signed in successfully",
+            "user": {
+                "id": user.get("id"),
+                "email": user.get("email") or "",
+                "firstName": user.get("firstName"),
+                "lastName": user.get("lastName"),
+                "phone": user_phone,
+                "role": user.get("role", "CUSTOMER"),
+                "shippingAddress": user.get("shippingAddress"),
+            },
+            "token": token,
+        }
+
+    # New phone number: check if profile details are provided
+    first_name = (payload.get("firstName") or "").strip()
+    email = (payload.get("email") or "").strip().lower()
+
+    if not first_name and not payload.get("quickCreate"):
+        return {
+            "success": True,
+            "needsProfile": True,
+            "phone": digits,
+            "message": "Complete your quick profile to finish creating your account.",
+        }
+
+    if not first_name:
+        first_name = "Devotee"
+
+    valid_email = email if (email and re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email)) else ""
+
+    # If email already exists, link phone to that account or sign in
+    existing_email_user = await users_col.find_one({"email": valid_email}) if valid_email else None
+    if existing_email_user:
+        await users_col.update_one(
+            {"id": existing_email_user["id"]},
+            {
+                "$set": {
+                    "phone": formatted_phone,
+                    "phoneDigits": digits,
+                    "lastLoginAt": now,
+                    "lastDevice": device_str,
+                    "lastLoginIp": client_ip,
+                    "userAgent": ua,
+                }
+            },
+        )
+        await log_user_activity(existing_email_user["id"], valid_email, "MOBILE_LINKED", f"Mobile {formatted_phone} linked to account")
+        token = create_jwt_token(existing_email_user)
+        response.set_cookie(
+            key="vedapavitra_session",
+            value=token,
+            httponly=True,
+            max_age=60 * 60 * 24 * 7,
+            samesite="lax",
+            path="/",
+        )
+        return {
+            "success": True,
+            "message": "Mobile linked and signed in successfully!",
+            "user": {
+                "id": existing_email_user.get("id"),
+                "email": existing_email_user.get("email"),
+                "firstName": existing_email_user.get("firstName"),
+                "lastName": existing_email_user.get("lastName"),
+                "phone": formatted_phone,
+                "role": existing_email_user.get("role", "CUSTOMER"),
+                "shippingAddress": existing_email_user.get("shippingAddress"),
+            },
+            "token": token,
+        }
+
+    user_id = f"user-{uuid.uuid4().hex[:8]}"
+    new_user = {
+        "id": user_id,
+        "email": valid_email,
+        "firstName": first_name,
+        "lastName": (payload.get("lastName") or "").strip(),
+        "phone": formatted_phone,
+        "phoneDigits": digits,
+        "registrationMethod": "MOBILE",
+        "role": "CUSTOMER",
+        "status": "ACTIVE",
+        "notifyOffers": notify_offers,
+        "lastDevice": device_str,
+        "lastLoginIp": client_ip,
+        "userAgent": ua,
+        "isEmailVerified": bool(valid_email),
+        "shippingAddress": {
+            "fullName": first_name,
+            "phone": formatted_phone,
+            "streetLine1": "",
+            "streetLine2": "",
+            "city": "",
+            "state": "Uttar Pradesh",
+            "postalCode": "",
+        },
+        "orders": [],
+        "activities": [],
+        "createdAt": now,
+        "updatedAt": now,
+        "lastLoginAt": now,
+    }
+    await users_col.insert_one(new_user)
+    await log_user_activity(user_id, valid_email or formatted_phone, "ACCOUNT_REGISTERED", f"Account created via mobile {formatted_phone}")
+
+    if notify_offers and valid_email:
+        existing_sub = await newsletter_col.find_one({"email": valid_email})
+        if not existing_sub:
+            sub_token = uuid.uuid4().hex
+            await newsletter_col.insert_one({
+                "id": f"sub-{uuid.uuid4().hex[:8]}",
+                "email": valid_email,
+                "status": "ACTIVE",
+                "frequency": "weekly",
+                "unsubscribeToken": sub_token,
+                "subscribedAt": now,
+                "lastDigestSentAt": None,
+            })
+            asyncio.create_task(send_community_welcome_email(valid_email, sub_token))
+
+    token = create_jwt_token(new_user)
+    response.set_cookie(
+        key="vedapavitra_session",
+        value=token,
+        httponly=True,
+        max_age=60 * 60 * 24 * 7,
+        samesite="lax",
+        path="/",
+    )
+
+    return {
+        "success": True,
+        "isNewUser": True,
+        "message": f"Welcome, {first_name}! Your account is ready.",
+        "user": {
+            "id": user_id,
+            "email": valid_email,
+            "firstName": first_name,
+            "lastName": new_user["lastName"],
+            "phone": formatted_phone,
+            "role": "CUSTOMER",
+            "shippingAddress": new_user["shippingAddress"],
+        },
+        "token": token,
+    }
+
+
 @app.get("/api/auth/me")
 async def get_current_user(request: Request):
     try:
@@ -785,6 +1200,7 @@ async def get_current_user(request: Request):
             "firstName": user.get("firstName", ""),
             "lastName": user.get("lastName", ""),
             "phone": user.get("phone", ""),
+            "avatar": user.get("avatar") or user.get("profilePhoto") or "",
             "role": user.get("role", "CUSTOMER"),
             "shippingAddress": shipping_addr,
             "orders": clean_mongo_docs(user_orders) if user_orders else [],
@@ -1003,14 +1419,26 @@ async def update_user_address(request: Request, payload: Dict[str, Any] = Body(.
 # Admin Users, Passwords & Devotee Activities Audit API
 # ==============================================================================
 @app.get("/api/admin/users")
-async def get_admin_users(limit: int = 100):
+async def get_admin_users(limit: int = 100, admin: Dict[str, Any] = Depends(require_admin_user)):
     cursor = users_col.find({}).sort("createdAt", -1).limit(limit)
     users = await cursor.to_list(length=limit)
     
     clean_users = []
     for u in users:
-        u_orders_count = await orders_col.count_documents({"$or": [{"userId": u.get("id")}, {"customerEmail": u.get("email")}]})
+        raw_phone = u.get("phone") or (u.get("shippingAddress") or {}).get("phone") or ""
+        norm_phone, norm_digits = _normalize_phone_fields(raw_phone)
+        order_or = [{"userId": u.get("id")}]
+        if u.get("email"):
+            order_or.append({"customerEmail": u.get("email")})
+        order_or.extend(_build_phone_order_clauses(norm_phone, norm_digits))
+
+        u_orders_count = await orders_col.count_documents({"$or": order_or})
         clean_u = clean_mongo_doc(u)
+        clean_u["phone"] = norm_phone
+        clean_u["phoneDigits"] = u.get("phoneDigits") or norm_digits
+        clean_u["registrationMethod"] = clean_u.get("registrationMethod") or (
+            "MOBILE" if (not clean_u.get("email") or str(clean_u.get("email", "")).endswith("@mobile.vedapavitra.com")) else "EMAIL"
+        )
         clean_u["ordersCount"] = u_orders_count
         clean_u["status"] = clean_u.get("status", "ACTIVE")
         clean_u["role"] = clean_u.get("role", "CUSTOMER")
@@ -1022,18 +1450,39 @@ async def get_admin_users(limit: int = 100):
 
 
 @app.get("/api/admin/users/{user_id}/details")
-async def get_admin_user_details(user_id: str):
+async def get_admin_user_details(user_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     user = await users_col.find_one({"id": user_id})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    orders_cursor = orders_col.find({"$or": [{"userId": user_id}, {"customerEmail": user.get("email")}]}).sort("createdAt", -1)
+    raw_phone = user.get("phone") or (user.get("shippingAddress") or {}).get("phone") or ""
+    norm_phone, norm_digits = _normalize_phone_fields(raw_phone)
+
+    order_or = [{"userId": user_id}]
+    if user.get("email"):
+        order_or.append({"customerEmail": user.get("email")})
+    order_or.extend(_build_phone_order_clauses(norm_phone, norm_digits))
+
+    orders_cursor = orders_col.find({"$or": order_or}).sort("createdAt", -1)
     orders = await orders_cursor.to_list(length=100)
 
-    activities_cursor = activities_col.find({"$or": [{"userId": user_id}, {"email": user.get("email")}]}).sort("timestamp", -1).limit(100)
+    activity_or = [{"userId": user_id}]
+    if user.get("email"):
+        activity_or.append({"email": user.get("email")})
+    if norm_phone:
+        activity_or.append({"email": norm_phone})
+    if norm_digits and norm_digits != norm_phone:
+        activity_or.append({"email": norm_digits})
+
+    activities_cursor = activities_col.find({"$or": activity_or}).sort("timestamp", -1).limit(100)
     activities = await activities_cursor.to_list(length=100)
 
     clean_u = clean_mongo_doc(user)
+    clean_u["phone"] = norm_phone
+    clean_u["phoneDigits"] = user.get("phoneDigits") or norm_digits
+    clean_u["registrationMethod"] = clean_u.get("registrationMethod") or (
+        "MOBILE" if (not clean_u.get("email") or str(clean_u.get("email", "")).endswith("@mobile.vedapavitra.com")) else "EMAIL"
+    )
     if "lastDevice" not in clean_u:
         clean_u["lastDevice"] = "Chrome 124 on Windows 11 (Desktop)"
     if "lastLoginIp" not in clean_u:
@@ -1050,7 +1499,7 @@ async def get_admin_user_details(user_id: str):
 
 
 @app.patch("/api/admin/users/{user_id}/status")
-async def update_user_status(user_id: str, payload: Dict[str, Any] = Body(...)):
+async def update_user_status(user_id: str, payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     new_status = payload.get("status", "ACTIVE")
     res = await users_col.update_one({"id": user_id}, {"$set": {"status": new_status, "updatedAt": datetime.now(timezone.utc).isoformat()}})
     if res.matched_count == 0:
@@ -1060,7 +1509,7 @@ async def update_user_status(user_id: str, payload: Dict[str, Any] = Body(...)):
 
 
 @app.patch("/api/admin/users/{user_id}/role")
-async def update_user_role(user_id: str, payload: Dict[str, Any] = Body(...)):
+async def update_user_role(user_id: str, payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     new_role = payload.get("role", "CUSTOMER")
     res = await users_col.update_one({"id": user_id}, {"$set": {"role": new_role, "updatedAt": datetime.now(timezone.utc).isoformat()}})
     if res.matched_count == 0:
@@ -1070,7 +1519,7 @@ async def update_user_role(user_id: str, payload: Dict[str, Any] = Body(...)):
 
 
 @app.post("/api/admin/users/{user_id}/reset-password")
-async def admin_reset_user_password(user_id: str, payload: Dict[str, Any] = Body(...)):
+async def admin_reset_user_password(user_id: str, payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     new_password = payload.get("newPassword", "vedic123").strip()
     if len(new_password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
@@ -1087,7 +1536,7 @@ async def admin_reset_user_password(user_id: str, payload: Dict[str, Any] = Body
 
 
 @app.delete("/api/admin/users/{user_id}")
-async def delete_user(user_id: str):
+async def delete_user(user_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     res = await users_col.delete_one({"id": user_id})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="User not found")
@@ -1098,33 +1547,541 @@ async def delete_user(user_id: str):
 # ==============================================================================
 # Products API
 # ==============================================================================
+DEFAULT_CATEGORIES = [
+    {
+        "id": "cat-incense",
+        "slug": "bambooless-incense-sticks",
+        "name": "Bambooless Incense Sticks",
+        "imageUrl": "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=800&q=80",
+        "description": "100% charcoal-free herbal agarbatti crafted without bamboo.",
+    },
+    {
+        "id": "cat-havan",
+        "slug": "organic-havan-cups",
+        "name": "Organic Havan Cups",
+        "imageUrl": "https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&w=800&q=80",
+        "description": "Desi cow dung & A2 bilona ghee cups for daily grah shuddhi.",
+    },
+    {
+        "id": "cat-dhoop",
+        "slug": "charcoal-free-dhoop-cones",
+        "name": "Charcoal-Free Dhoop Cones",
+        "imageUrl": "https://images.unsplash.com/photo-1506126613408-eca07ce68773?auto=format&fit=crop&w=800&q=80",
+        "description": "Slow-burning pure resin cones with zero harsh soot.",
+    },
+    {
+        "id": "cat-attar",
+        "slug": "alcohol-free-attar-sprays",
+        "name": "Alcohol-Free Attar Sprays",
+        "imageUrl": "https://images.unsplash.com/photo-1615397349754-cfa2066a298e?auto=format&fit=crop&w=800&q=80",
+        "description": "Hydro-distilled botanical floral mists for daily puja.",
+    },
+    {
+        "id": "cat-combos",
+        "slug": "curated-puja-combos",
+        "name": "Curated Combos & Gift Sets",
+        "imageUrl": "https://images.unsplash.com/photo-1512496015851-a90fb38ba796?auto=format&fit=crop&w=800&q=80",
+        "description": "Thoughtfully curated Vedic kits for worship and gifting.",
+    },
+]
+
+
+@app.get("/api/categories")
+async def get_categories():
+    cols = await collections_col.find({}).to_list(length=100)
+    merged = {c["id"]: dict(c) for c in DEFAULT_CATEGORIES}
+    slug_to_id = {c["slug"]: c["id"] for c in DEFAULT_CATEGORIES}
+
+    for col in cols:
+        cid = col.get("id")
+        cslug = col.get("slug")
+        cname = col.get("title") or col.get("name")
+        if cid in merged or cslug in slug_to_id:
+            continue
+        if cid and cname and cslug != "bestsellers":
+            merged[cid] = {
+                "id": cid,
+                "slug": cslug or cid,
+                "name": cname,
+                "imageUrl": col.get("imageUrl") or "https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&w=800&q=80",
+                "description": col.get("description") or "Pure handcrafted Vedic formulation.",
+                "isCollection": True,
+            }
+
+    return {"success": True, "categories": list(merged.values())}
+
+
+@app.get("/api/admin/categories")
+async def get_admin_categories(admin: Dict[str, Any] = Depends(require_admin_user)):
+    return await get_categories()
+
+
+@app.get("/api/admin/inventory/summary")
+async def get_inventory_summary(admin: Dict[str, Any] = Depends(require_admin_user)):
+    cats_resp = await get_categories()
+    categories = cats_resp["categories"]
+    all_products = await products_col.find({}).to_list(length=500)
+
+    summary_map = {
+        c["id"]: {
+            "categoryId": c["id"],
+            "slug": c["slug"],
+            "name": c["name"],
+            "productCount": 0,
+            "variantCount": 0,
+            "totalUnits": 0,
+            "lowStockCount": 0,
+            "outOfStockCount": 0,
+            "inventoryValue": 0.0,
+        }
+        for c in categories
+    }
+    uncategorized = {
+        "categoryId": "uncategorized",
+        "slug": "uncategorized",
+        "name": "Other / Uncategorized",
+        "productCount": 0,
+        "variantCount": 0,
+        "totalUnits": 0,
+        "lowStockCount": 0,
+        "outOfStockCount": 0,
+        "inventoryValue": 0.0,
+    }
+
+    for p in all_products:
+        cat_ids = p.get("categoryIds") or []
+        if not cat_ids and p.get("category"):
+            cat_ids = [p["category"]]
+        if not cat_ids:
+            cat_ids = ["uncategorized"]
+
+        variants = p.get("variants") or []
+        p_units = sum(int(v.get("stockQuantity") or 0) for v in variants)
+        p_low = sum(1 for v in variants if 0 < int(v.get("stockQuantity") or 0) <= 15)
+        p_oos = sum(1 for v in variants if int(v.get("stockQuantity") or 0) <= 0)
+        p_val = sum(float(v.get("price") or 0) * max(0, int(v.get("stockQuantity") or 0)) for v in variants)
+
+        matched_any = False
+        for cid in cat_ids:
+            target = summary_map.get(cid)
+            if not target:
+                for s_item in summary_map.values():
+                    if s_item["slug"] == cid:
+                        target = s_item
+                        break
+            if target:
+                matched_any = True
+                target["productCount"] += 1
+                target["variantCount"] += len(variants)
+                target["totalUnits"] += p_units
+                target["lowStockCount"] += p_low
+                target["outOfStockCount"] += p_oos
+                target["inventoryValue"] += p_val
+
+        if not matched_any:
+            uncategorized["productCount"] += 1
+            uncategorized["variantCount"] += len(variants)
+            uncategorized["totalUnits"] += p_units
+            uncategorized["lowStockCount"] += p_low
+            uncategorized["outOfStockCount"] += p_oos
+            uncategorized["inventoryValue"] += p_val
+
+    result = list(summary_map.values())
+    if uncategorized["productCount"] > 0:
+        result.append(uncategorized)
+
+    total_units = sum(int(v.get("stockQuantity") or 0) for p in all_products for v in (p.get("variants") or []))
+    total_low = sum(1 for p in all_products for v in (p.get("variants") or []) if 0 < int(v.get("stockQuantity") or 0) <= 15)
+    total_oos = sum(1 for p in all_products for v in (p.get("variants") or []) if int(v.get("stockQuantity") or 0) <= 0)
+
+    return {
+        "success": True,
+        "totals": {
+            "totalProducts": len(all_products),
+            "totalUnits": total_units,
+            "lowStockCount": total_low,
+            "outOfStockCount": total_oos,
+        },
+        "byCategory": result,
+    }
+
+
+@app.get("/api/admin/dashboard/analytics")
+async def get_dashboard_analytics(days: int = 30, admin: Dict[str, Any] = Depends(require_admin_user)):
+    inv_summary = await get_inventory_summary(admin=admin)
+    orders = await orders_col.find({}).sort("createdAt", -1).to_list(length=500)
+    products = await products_col.find({}).to_list(length=500)
+    payments = await payments_col.find({}).to_list(length=500)
+    users_count = await users_col.count_documents({})
+    reviews_count = await reviews_col.count_documents({})
+    subscriptions = await subscriptions_col.find({}).to_list(length=500)
+
+    def parse_dt(val: Any) -> Optional[datetime]:
+        if not val:
+            return None
+        try:
+            s = str(val).replace("Z", "+00:00")
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        except Exception:
+            return None
+
+    def order_amount(o: Dict[str, Any]) -> float:
+        return float(o.get("grandTotal") if o.get("grandTotal") is not None else (o.get("total") or 0))
+
+    # KPI Calculations
+    valid_orders = [o for o in orders if str(o.get("status", "")).upper() != "CANCELLED"]
+    gross_revenue = sum(order_amount(o) for o in valid_orders)
+    total_orders = len(orders)
+    avg_order_value = (gross_revenue / len(valid_orders)) if valid_orders else 0.0
+
+    # Low Stock List (<= 25 units)
+    low_stock_items = []
+    for p in products:
+        for v in (p.get("variants") or []):
+            qty = int(v.get("stockQuantity") or 0)
+            if qty <= 25:
+                low_stock_items.append({
+                    "productId": p.get("id"),
+                    "productTitle": p.get("title"),
+                    "variantTitle": v.get("title"),
+                    "sku": v.get("sku") or "",
+                    "stockQuantity": qty,
+                })
+    low_stock_items.sort(key=lambda x: x["stockQuantity"])
+
+    # Order Status Breakdown
+    status_counts: Dict[str, int] = {}
+    for o in orders:
+        st = str(o.get("status") or "PENDING").upper()
+        status_counts[st] = status_counts.get(st, 0) + 1
+    order_status_breakdown = [
+        {"status": st, "count": cnt}
+        for st, cnt in sorted(status_counts.items(), key=lambda kv: -kv[1])
+    ]
+
+    # Payment Methods Breakdown
+    pay_map: Dict[str, Dict[str, Any]] = {}
+    if payments:
+        for pay in payments:
+            method = str(pay.get("method") or pay.get("gateway") or "UPI").upper()
+            amt = float(pay.get("amount") or 0)
+            if method not in pay_map:
+                pay_map[method] = {"method": method, "count": 0, "amount": 0.0}
+            pay_map[method]["count"] += 1
+            pay_map[method]["amount"] += amt
+    else:
+        for o in valid_orders:
+            method = str(o.get("paymentMethod") or "ONLINE / PREPAID").upper()
+            amt = order_amount(o)
+            if method not in pay_map:
+                pay_map[method] = {"method": method, "count": 0, "amount": 0.0}
+            pay_map[method]["count"] += 1
+            pay_map[method]["amount"] += amt
+    payment_methods = sorted(pay_map.values(), key=lambda x: -x["amount"])
+
+    # Revenue & Orders Trend
+    now_utc = datetime.now(timezone.utc)
+    parsed_orders = [(parse_dt(o.get("createdAt")), order_amount(o), str(o.get("status", "")).upper()) for o in orders]
+    revenue_trend = []
+
+    if days <= 0 or days >= 365:
+        # Monthly all-time buckets across last 6 months (or earliest order)
+        months_map: Dict[str, Dict[str, Any]] = {}
+        start_month = (now_utc.replace(day=1) - timedelta(days=150)).replace(day=1)
+        for dt, _, _ in parsed_orders:
+            if dt and dt.replace(day=1) < start_month:
+                start_month = dt.replace(day=1)
+
+        cur = start_month
+        while cur <= now_utc:
+            key = cur.strftime("%Y-%m")
+            months_map[key] = {"date": key, "label": cur.strftime("%b %y"), "revenue": 0.0, "orders": 0}
+            if cur.month == 12:
+                cur = cur.replace(year=cur.year + 1, month=1, day=1)
+            else:
+                cur = cur.replace(month=cur.month + 1, day=1)
+
+        for dt, amt, st in parsed_orders:
+            if not dt:
+                continue
+            key = dt.strftime("%Y-%m")
+            if key in months_map:
+                months_map[key]["orders"] += 1
+                if st != "CANCELLED":
+                    months_map[key]["revenue"] += amt
+
+        revenue_trend = list(months_map.values())
+    else:
+        clamped_days = max(7, min(90, days))
+        day_map: Dict[str, Dict[str, Any]] = {}
+        for i in range(clamped_days - 1, -1, -1):
+            d = (now_utc - timedelta(days=i)).date()
+            key = d.isoformat()
+            day_map[key] = {"date": key, "label": d.strftime("%d %b"), "revenue": 0.0, "orders": 0}
+
+        for dt, amt, st in parsed_orders:
+            if not dt:
+                continue
+            key = dt.date().isoformat()
+            if key in day_map:
+                day_map[key]["orders"] += 1
+                if st != "CANCELLED":
+                    day_map[key]["revenue"] += amt
+
+        revenue_trend = list(day_map.values())
+
+    # Top Products by units sold or stock presence
+    product_sales: Dict[str, Dict[str, Any]] = {}
+    for o in valid_orders:
+        for itm in (o.get("items") or []):
+            title = itm.get("productTitle") or itm.get("title") or "Product"
+            qty = int(itm.get("quantity") or 1)
+            rev = float(itm.get("totalPrice") if itm.get("totalPrice") is not None else (float(itm.get("unitPrice") or 0) * qty))
+            if title not in product_sales:
+                product_sales[title] = {"title": title, "unitsSold": 0, "revenue": 0.0}
+            product_sales[title]["unitsSold"] += qty
+            product_sales[title]["revenue"] += rev
+
+    top_products = sorted(product_sales.values(), key=lambda x: (-x["revenue"], -x["unitsSold"]))[:5]
+
+    # ------------------------------------------------------------------
+    # Multi-Variant Conversion by Pack Size (Trial vs 40 vs 100 vs Other)
+    # ------------------------------------------------------------------
+    def classify_pack_bucket(label: str) -> str:
+        low = (label or "").lower()
+        if any(k in low for k in ("trial", "discovery", "sample", "10 stick", "15 stick")):
+            return "Discovery / Trial Pack"
+        if any(k in low for k in ("40 stick", "40 pack", "pack of 40", "everyday", "40")):
+            return "Pack of 40 Sticks"
+        if any(k in low for k in ("100 stick", "100 pack", "pack of 100", "economy", "refill", "100")):
+            return "Pack of 100 Sticks"
+        return "Cups, Attars & Combos"
+
+    pack_buckets: Dict[str, Dict[str, Any]] = {
+        "Discovery / Trial Pack": {"bucket": "Discovery / Trial Pack", "catalogVariants": 0, "unitsSold": 0, "ordersCount": 0, "revenue": 0.0},
+        "Pack of 40 Sticks": {"bucket": "Pack of 40 Sticks", "catalogVariants": 0, "unitsSold": 0, "ordersCount": 0, "revenue": 0.0},
+        "Pack of 100 Sticks": {"bucket": "Pack of 100 Sticks", "catalogVariants": 0, "unitsSold": 0, "ordersCount": 0, "revenue": 0.0},
+        "Cups, Attars & Combos": {"bucket": "Cups, Attars & Combos", "catalogVariants": 0, "unitsSold": 0, "ordersCount": 0, "revenue": 0.0},
+    }
+    for p in products:
+        for v in (p.get("variants") or []):
+            b_name = classify_pack_bucket(v.get("title") or "")
+            pack_buckets[b_name]["catalogVariants"] += 1
+
+    total_pack_units = 0
+    orders_with_items = 0
+    for o in valid_orders:
+        o_items = o.get("items") or []
+        if o_items:
+            orders_with_items += 1
+        seen_in_order = set()
+        for itm in o_items:
+            if itm.get("isGiftItem"):
+                continue
+            v_label = itm.get("variantTitle") or ((itm.get("variant") or {}).get("title")) or ""
+            b_name = classify_pack_bucket(v_label)
+            qty = int(itm.get("quantity") or 1)
+            unit_p = float(
+                itm.get("price")
+                if itm.get("price") is not None
+                else (itm.get("unitPrice") if itm.get("unitPrice") is not None else ((itm.get("variant") or {}).get("price") or 0))
+            )
+            line_rev = float(itm.get("totalPrice") if itm.get("totalPrice") is not None else (itm.get("total") if itm.get("total") is not None else unit_p * qty))
+            pack_buckets[b_name]["unitsSold"] += qty
+            pack_buckets[b_name]["revenue"] += line_rev
+            total_pack_units += qty
+            seen_in_order.add(b_name)
+        for b_name in seen_in_order:
+            pack_buckets[b_name]["ordersCount"] += 1
+
+    pack_size_analytics = []
+    for row in pack_buckets.values():
+        conv_rate = round((row["ordersCount"] / orders_with_items) * 100, 1) if orders_with_items > 0 else 0.0
+        unit_share = round((row["unitsSold"] / total_pack_units) * 100, 1) if total_pack_units > 0 else 0.0
+        pack_size_analytics.append({
+            **row,
+            "revenue": round(row["revenue"], 2),
+            "conversionRatePct": conv_rate,
+            "unitSharePct": unit_share,
+        })
+
+    # ------------------------------------------------------------------
+    # Permanent Bundles Analytics (₹1,099 vs ₹999 + Top Combinations)
+    # ------------------------------------------------------------------
+    offer_1099_groups: Dict[str, Dict[str, Any]] = {}
+    offer_999_groups: Dict[str, Dict[str, Any]] = {}
+    other_bundle_groups: Dict[str, Dict[str, Any]] = {}
+
+    for o in valid_orders:
+        for itm in (o.get("items") or []):
+            if itm.get("isGiftItem"):
+                continue
+            off_id = str(itm.get("offerId") or "")
+            b_id = str(itm.get("bundleId") or "")
+            if not off_id and not itm.get("isBundleItem"):
+                continue
+            group_key = f"{o.get('orderNumber') or o.get('id')}:{b_id or off_id or itm.get('bundleName') or 'bundle'}"
+            title = itm.get("title") or itm.get("productTitle") or ((itm.get("product") or {}).get("title")) or "Pack"
+            qty = int(itm.get("quantity") or 1)
+            line_rev = float(itm.get("total") if itm.get("total") is not None else (float(itm.get("price") or 0) * qty))
+
+            if "1099" in off_id or "1099" in str(itm.get("bundleName") or ""):
+                target_dict = offer_1099_groups
+            elif "999" in off_id or "999" in str(itm.get("bundleName") or ""):
+                target_dict = offer_999_groups
+            else:
+                target_dict = other_bundle_groups
+
+            if group_key not in target_dict:
+                target_dict[group_key] = {"titles": [], "revenue": 0.0, "offerType": "₹1,099 (+2 Free)" if target_dict is offer_1099_groups else ("₹999 (3 Packs)" if target_dict is offer_999_groups else "Custom Bundle")}
+            target_dict[group_key]["titles"].append(title)
+            target_dict[group_key]["revenue"] += line_rev
+
+    combo_stats: Dict[str, Dict[str, Any]] = {}
+    for g in list(offer_1099_groups.values()) + list(offer_999_groups.values()) + list(other_bundle_groups.values()):
+        combo_label = " + ".join(sorted(g["titles"]))
+        c_key = f"{g['offerType']}::{combo_label}"
+        if c_key not in combo_stats:
+            combo_stats[c_key] = {"combination": combo_label, "offerType": g["offerType"], "count": 0, "revenue": 0.0}
+        combo_stats[c_key]["count"] += 1
+        combo_stats[c_key]["revenue"] += g["revenue"]
+
+    top_bundle_combos = sorted(combo_stats.values(), key=lambda x: (-x["count"], -x["revenue"]))[:5]
+    rev_1099 = round(sum(g["revenue"] for g in offer_1099_groups.values()), 2)
+    rev_999 = round(sum(g["revenue"] for g in offer_999_groups.values()), 2)
+    bundle_analytics = {
+        "offer1099Count": len(offer_1099_groups),
+        "offer1099Revenue": rev_1099,
+        "offer999Count": len(offer_999_groups),
+        "offer999Revenue": rev_999,
+        "totalBundleOrders": len(offer_1099_groups) + len(offer_999_groups) + len(other_bundle_groups),
+        "topCombinations": [{**c, "revenue": round(c["revenue"], 2)} for c in top_bundle_combos],
+    }
+
+    # ------------------------------------------------------------------
+    # Repeat Refill & Subscription Revenue (Subscribe & Save 15%)
+    # ------------------------------------------------------------------
+    active_subs = [s for s in subscriptions if str(s.get("status", "")).upper() == "ACTIVE"]
+    paused_subs = [s for s in subscriptions if str(s.get("status", "")).upper() == "PAUSED"]
+    cancelled_subs = [s for s in subscriptions if str(s.get("status", "")).upper() == "CANCELLED"]
+
+    mrr = 0.0
+    cadence_map: Dict[int, Dict[str, Any]] = {
+        15: {"cadenceDays": 15, "count": 0, "mrr": 0.0},
+        30: {"cadenceDays": 30, "count": 0, "mrr": 0.0},
+        60: {"cadenceDays": 60, "count": 0, "mrr": 0.0},
+    }
+    for s in active_subs:
+        cad = int(s.get("cadenceDays") or 30)
+        if cad not in cadence_map:
+            cad = 30
+        sub_mrr = float(s.get("price") or 0) * int(s.get("quantity") or 1) * (30.0 / max(1, cad))
+        mrr += sub_mrr
+        cadence_map[cad]["count"] += 1
+        cadence_map[cad]["mrr"] += sub_mrr
+
+    historical_refill_rev = 0.0
+    refill_order_count = 0
+    for o in valid_orders:
+        has_sub = False
+        for itm in (o.get("items") or []):
+            if itm.get("isSubscription") or str(itm.get("purchaseType") or "").upper() == "SUBSCRIPTION":
+                has_sub = True
+                qty = int(itm.get("quantity") or 1)
+                historical_refill_rev += float(itm.get("total") if itm.get("total") is not None else (float(itm.get("price") or 0) * qty))
+        if has_sub:
+            refill_order_count += 1
+
+    refill_analytics = {
+        "activeCount": len(active_subs),
+        "pausedCount": len(paused_subs),
+        "cancelledCount": len(cancelled_subs),
+        "totalCount": len(subscriptions),
+        "monthlyRecurringRevenue": round(mrr, 2),
+        "projectedAnnualRevenue": round(mrr * 12, 2),
+        "historicalRefillRevenue": round(historical_refill_rev, 2),
+        "refillOrderCount": refill_order_count,
+        "cadenceBreakdown": [{**v, "mrr": round(v["mrr"], 2)} for v in cadence_map.values()],
+    }
+
+    return {
+        "success": True,
+        "kpis": {
+            "grossRevenue": round(gross_revenue, 2),
+            "totalOrders": total_orders,
+            "averageOrderValue": round(avg_order_value, 2),
+            "totalCustomers": users_count,
+            "totalReviews": reviews_count,
+            "totalProducts": inv_summary["totals"]["totalProducts"],
+            "totalStockUnits": inv_summary["totals"]["totalUnits"],
+            "lowStockCount": len(low_stock_items),
+            "outOfStockCount": inv_summary["totals"]["outOfStockCount"],
+        },
+        "revenueTrend": revenue_trend,
+        "categoryInventory": inv_summary["byCategory"],
+        "orderStatusBreakdown": order_status_breakdown,
+        "paymentMethods": payment_methods,
+        "topProducts": top_products,
+        "lowStockItems": low_stock_items[:6],
+        "recentOrders": clean_mongo_docs(orders[:8]),
+        "packSizeAnalytics": pack_size_analytics,
+        "bundleAnalytics": bundle_analytics,
+        "refillAnalytics": refill_analytics,
+    }
+
+
 @app.get("/api/products")
 async def get_products(
     category: Optional[str] = None,
     tag: Optional[str] = None,
     isBestseller: Optional[bool] = None,
     search: Optional[str] = None,
-    limit: int = 50,
+    limit: int = 100,
 ):
     query = {}
     if category:
-        query["category"] = category
+        query["$or"] = [
+            {"category": category},
+            {"categoryIds": category},
+            {"collectionIds": category},
+            {"tags": category},
+        ]
     if tag:
         query["tags"] = tag
     if isBestseller is not None:
         query["isBestseller"] = isBestseller
     if search:
         regex = re.compile(re.escape(search), re.IGNORECASE)
-        query["$or"] = [
+        search_or = [
             {"title": {"$regex": regex}},
             {"subtitle": {"$regex": regex}},
             {"description": {"$regex": regex}},
             {"fragranceNotes": {"$regex": regex}},
+            {"fragrance": {"$regex": regex}},
         ]
+        if "$or" in query:
+            query = {"$and": [{"$or": query.pop("$or")}, {"$or": search_or}], **query}
+        else:
+            query["$or"] = search_or
 
     cursor = products_col.find(query).limit(limit)
     items = await cursor.to_list(length=limit)
     return {"success": True, "products": clean_mongo_docs(items), "total": len(items)}
+
+
+@app.get("/api/admin/products")
+async def get_admin_products(
+    category: Optional[str] = None,
+    tag: Optional[str] = None,
+    isBestseller: Optional[bool] = None,
+    search: Optional[str] = None,
+    limit: int = 100,
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    return await get_products(category=category, tag=tag, isBestseller=isBestseller, search=search, limit=limit)
 
 
 @app.get("/api/search/suggestions")
@@ -1198,37 +2155,203 @@ async def get_product_by_id_or_slug(id_or_slug: str):
         related.extend(more)
 
     # Get reviews for this product
-    reviews_cursor = reviews_col.find({"productId": clean_product.get("id")})
-    reviews = await reviews_cursor.to_list(length=20)
+    reviews_cursor = reviews_col.find({
+        "$or": [
+            {"productId": clean_product.get("id")},
+            {"productSlug": clean_product.get("slug")},
+        ]
+    }).sort("createdAt", -1)
+    reviews = await reviews_cursor.to_list(length=50)
+
+    questions_cursor = product_questions_col.find({
+        "$or": [
+            {"productId": clean_product.get("id")},
+            {"productSlug": clean_product.get("slug")},
+        ]
+    }).sort("createdAt", -1)
+    questions = await questions_cursor.to_list(length=50)
+    clean_revs = clean_mongo_docs(reviews)
+    review_summary = compute_product_review_summary(clean_revs, clean_product)
 
     return {
         "product": clean_product,
         "relatedProducts": clean_mongo_docs(related),
-        "reviews": clean_mongo_docs(reviews),
+        "reviews": clean_revs,
+        "questions": clean_mongo_docs(questions),
+        "reviewSummary": review_summary,
+    }
+
+
+def compute_product_review_summary(reviews: List[Dict[str, Any]], product: Dict[str, Any]) -> Dict[str, Any]:
+    """Synthesizes key themes and devotional highlights from verified customer reviews."""
+    themes = [
+        ("Low & Clean Smoke", ["low smoke", "less smoke", "no soot", "clean", "bambooless", "charcoal", "headache", "asthma"]),
+        ("Pure Sacred Aroma", ["authentic", "chandan", "sandalwood", "fragrance", "aroma", "natural", "divine", "kesar", "rose", "gulab"]),
+        ("Long Burn Time", ["burn", "minutes", "slow", "long", "hour", "lasts", "lasting"]),
+        ("Safe For Mandir & Home", ["temple", "mandir", "home", "family", "kids", "elders", "meditation", "puja", "aarti", "havan"]),
+        ("Eco Packaging & Gift Worthy", ["pack", "packaging", "stand", "gift", "quality", "care", "box", "unbox"]),
+    ]
+    counts = {label: 0 for label, _ in themes}
+    media_count = 0
+    verified_count = 0
+    total_rating = 0
+
+    for r in reviews:
+        text_blob = f"{r.get('title', '')} {r.get('body', '')} {r.get('content', '')}".lower()
+        for label, kws in themes:
+            if any(k in text_blob for k in kws):
+                counts[label] += 1
+        if r.get("unboxingImages") or r.get("unboxingVideo") or r.get("imageUrl"):
+            media_count += 1
+        if r.get("isVerified", True) or r.get("verifiedBuyer", True):
+            verified_count += 1
+        total_rating += float(r.get("rating", 5))
+
+    total = len(reviews)
+    avg = round(total_rating / total, 1) if total > 0 else float(product.get("ratingAverage") or 4.9)
+    verified_pct = round((verified_count / total) * 100) if total > 0 else 100
+
+    ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+    highlight_tags = [{"label": lbl, "mentions": cnt} for lbl, cnt in ranked if cnt > 0][:4]
+    if not highlight_tags:
+        highlight_tags = [
+            {"label": "100% Bambooless & Charcoal-Free", "mentions": 1},
+            {"label": "Pure Botanical Resin Aroma", "mentions": 1},
+            {"label": "Safe for Daily Home Puja", "mentions": 1},
+        ]
+
+    top_labels = [t["label"] for t in highlight_tags[:3]]
+    if total > 0:
+        sentence = (
+            f"Across {total} devotee evaluation{'s' if total != 1 else ''} ({avg}/5 avg), "
+            f"buyers most appreciate {', '.join(top_labels[:-1]) + (' & ' + top_labels[-1] if len(top_labels) > 1 else top_labels[0])}."
+        )
+    else:
+        sentence = (
+            f"Formulated for pure Gandhashastra sanctity — devotees highlight "
+            f"{product.get('fragrance') or 'authentic botanical aroma'}, zero charcoal smoke, and gentle daily prayer comfort."
+        )
+
+    return {
+        "totalReviews": total,
+        "avgRating": avg,
+        "verifiedPct": verified_pct,
+        "mediaCount": media_count,
+        "highlightTags": highlight_tags,
+        "summarySentence": sentence,
     }
 
 
 @app.post("/api/admin/products")
 @app.post("/api/products")
-async def create_product(product_data: Dict[str, Any] = Body(...)):
+async def create_product(product_data: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     new_id = f"prod-{uuid.uuid4().hex[:8]}"
     slug = product_data.get("slug")
     if not slug:
         slug = re.sub(r"[^a-z0-9]+", "-", product_data.get("title", "product").lower()).strip("-")
 
-    product_data["id"] = new_id
-    product_data["slug"] = slug
-    product_data["rating"] = product_data.get("rating", 4.9)
-    product_data["reviewCount"] = product_data.get("reviewCount", 1)
-    product_data["createdAt"] = datetime.now(timezone.utc).isoformat()
+    existing_slug = await products_col.find_one({"slug": slug})
+    if existing_slug:
+        slug = f"{slug}-{uuid.uuid4().hex[:4]}"
 
-    await products_col.insert_one(product_data)
+    category_ids = product_data.get("categoryIds") or []
+    if not category_ids and product_data.get("category"):
+        category_ids = [product_data["category"]]
+    if not category_ids:
+        category_ids = ["cat-incense"]
+
+    collection_ids = product_data.get("collectionIds") or []
+    if product_data.get("isBestseller") and "col-bestsellers" not in collection_ids:
+        collection_ids.append("col-bestsellers")
+
+    images = product_data.get("images")
+    if not images:
+        img_url = product_data.get("imageUrl") or "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=800&q=80"
+        images = [{"url": img_url, "altText": product_data.get("title", "Product")}]
+
+    variants = product_data.get("variants")
+    if not variants or not isinstance(variants, list):
+        price = float(product_data.get("price") or 299)
+        compare_price = product_data.get("compareAtPrice")
+        compare_val = float(compare_price) if compare_price not in (None, "") else None
+        stock_qty = int(product_data.get("stockQuantity") if product_data.get("stockQuantity") is not None else 100)
+        pack_size = product_data.get("packSize") or "Standard Pack"
+        variants = [
+            {
+                "id": f"var-{uuid.uuid4().hex[:6]}",
+                "productId": new_id,
+                "title": pack_size,
+                "sku": f"VP-{new_id[-6:].upper()}",
+                "price": price,
+                "compareAtPrice": compare_val,
+                "stockQuantity": stock_qty,
+                "fragrance": product_data.get("fragrance") or "",
+                "isDefault": True,
+            }
+        ]
+    else:
+        for idx, v in enumerate(variants):
+            if not v.get("id"):
+                v["id"] = f"var-{uuid.uuid4().hex[:6]}"
+            v["productId"] = new_id
+            v["price"] = float(v.get("price") or 0)
+            if v.get("compareAtPrice") not in (None, ""):
+                v["compareAtPrice"] = float(v["compareAtPrice"])
+            v["stockQuantity"] = int(v.get("stockQuantity") if v.get("stockQuantity") is not None else 0)
+            if idx == 0 and "isDefault" not in v:
+                v["isDefault"] = True
+
+    doc = {
+        "id": new_id,
+        "slug": slug,
+        "title": (product_data.get("title") or "Untitled Product").strip(),
+        "subtitle": (product_data.get("subtitle") or "").strip(),
+        "shortDesc": (product_data.get("shortDesc") or "").strip(),
+        "description": (product_data.get("description") or product_data.get("shortDesc") or "").strip(),
+        "usageGuide": (product_data.get("usageGuide") or "").strip(),
+        "ingredients": (product_data.get("ingredients") or "").strip(),
+        "benefits": (product_data.get("benefits") or "").strip(),
+        "shippingInfo": (product_data.get("shippingInfo") or "").strip(),
+        "brand": product_data.get("brand") or "VedaPavitra",
+        "badgeText": (product_data.get("badgeText") or "").strip(),
+        "fragrance": (product_data.get("fragrance") or "").strip(),
+        "category": category_ids[0],
+        "categoryIds": category_ids,
+        "collectionIds": collection_ids,
+        "images": images,
+        "videoUrl": (product_data.get("videoUrl") or "").strip(),
+        "variants": variants,
+        "isPublished": product_data.get("isPublished", True),
+        "isBestseller": bool(product_data.get("isBestseller", False)),
+        "isFeatured": bool(product_data.get("isFeatured", False)),
+        "ratingAverage": float(product_data.get("ratingAverage", 4.9)),
+        "ratingCount": int(product_data.get("ratingCount", 12)),
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+    }
+
+    await products_col.insert_one(doc)
     created = await products_col.find_one({"id": new_id})
+
+    # Notify active community subscribers about the new product arrival
+    first_price = variants[0].get("price") if variants else None
+    price_str = f"₹{int(float(first_price))}" if first_price else ""
+    img_str = (images[0].get("url") if images else "") or ""
+    asyncio.create_task(
+        notify_subscribers_of_addition(
+            event_type="NEW_PRODUCT",
+            title=doc["title"],
+            subtitle=doc.get("subtitle") or doc.get("shortDesc") or "",
+            relative_path=f"/products/{doc['slug']}",
+            image_url=img_str,
+            price_text=price_str,
+        )
+    )
+
     return {"success": True, "product": clean_mongo_doc(created)}
 
 
 @app.get("/api/admin/products/{id_or_slug}")
-async def get_admin_product_by_id_or_slug(id_or_slug: str):
+async def get_admin_product_by_id_or_slug(id_or_slug: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     product = await products_col.find_one({"$or": [{"slug": id_or_slug}, {"id": id_or_slug}]})
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -1238,7 +2361,7 @@ async def get_admin_product_by_id_or_slug(id_or_slug: str):
 @app.patch("/api/admin/products/{product_id}")
 @app.put("/api/admin/products/{product_id}")
 @app.put("/api/products/{product_id}")
-async def update_product(product_id: str, updates: Dict[str, Any] = Body(...)):
+async def update_product(product_id: str, updates: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     if "_id" in updates:
         del updates["_id"]
 
@@ -1256,6 +2379,8 @@ async def update_product(product_id: str, updates: Dict[str, Any] = Body(...)):
             {"_id": product["_id"]},
             {"$set": {"variants": variants, "updatedAt": datetime.now(timezone.utc).isoformat()}}
         )
+        if int(updates["stockQuantity"]) > 0:
+            await mark_stock_alerts_ready(product.get("id"), updates["variantId"], product.get("title", "Product"))
         updated = await products_col.find_one({"_id": product["_id"]})
         return {"success": True, "product": clean_mongo_doc(updated)}
 
@@ -1268,12 +2393,105 @@ async def update_product(product_id: str, updates: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=404, detail="Product not found")
 
     updated = await products_col.find_one({"$or": [{"id": product_id}, {"slug": product_id}]})
+    if updated and isinstance(updated.get("variants"), list):
+        for v in updated["variants"]:
+            if int(v.get("stockQuantity") or 0) > 0:
+                await mark_stock_alerts_ready(updated.get("id"), v.get("id"), updated.get("title", "Product"))
+    return {"success": True, "product": clean_mongo_doc(updated)}
+
+
+async def mark_stock_alerts_ready(product_id: str, variant_id: str, product_title: str):
+    if not product_id or not variant_id:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await stock_alerts_col.update_many(
+        {"productId": product_id, "variantId": variant_id, "status": "WAITING"},
+        {"$set": {"status": "RESTOCK_READY", "restockedAt": now_iso, "productTitle": product_title}},
+    )
+
+
+@app.patch("/api/admin/products/{product_id}/discount")
+async def update_product_discount(
+    product_id: str,
+    payload: Dict[str, Any] = Body(...),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    """Apply, update, or remove a product-level discount across all variants cleanly."""
+    product = await products_col.find_one({"$or": [{"id": product_id}, {"slug": product_id}]})
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    action = (payload.get("action") or "APPLY").upper()
+    discount_type = (payload.get("discountType") or "PERCENTAGE").upper()
+    value = float(payload.get("value") or 0)
+    badge_override = (payload.get("badgeText") or "").strip()
+
+    variants = product.get("variants", [])
+    updated_variants = []
+
+    if action == "REMOVE" or value <= 0:
+        for v in variants:
+            v_copy = dict(v)
+            base_price = float(v_copy.get("originalPrice") or v_copy.get("compareAtPrice") or v_copy.get("price") or 0)
+            v_copy["price"] = round(base_price)
+            v_copy.pop("originalPrice", None)
+            v_copy["compareAtPrice"] = None
+            updated_variants.append(v_copy)
+
+        update_fields = {
+            "variants": updated_variants,
+            "discountConfig": None,
+            "discountBadge": "",
+            "updatedAt": datetime.now(timezone.utc).isoformat(),
+        }
+        if payload.get("clearBadgeText"):
+            update_fields["badgeText"] = ""
+    else:
+        for v in variants:
+            v_copy = dict(v)
+            base_price = float(v_copy.get("originalPrice") or v_copy.get("compareAtPrice") or v_copy.get("price") or 0)
+            if base_price <= 0:
+                base_price = float(v_copy.get("price") or 0)
+
+            if discount_type == "PERCENTAGE":
+                pct = max(1.0, min(90.0, value))
+                new_price = max(1, round(base_price * (100.0 - pct) / 100.0))
+            elif discount_type == "FLAT_AMOUNT":
+                new_price = max(1, round(base_price - value))
+            else:
+                new_price = max(1, round(value))
+
+            v_copy["originalPrice"] = round(base_price)
+            v_copy["compareAtPrice"] = round(base_price) if base_price > new_price else None
+            v_copy["price"] = new_price
+            updated_variants.append(v_copy)
+
+        badge_label = badge_override or (
+            f"{int(value)}% OFF" if discount_type == "PERCENTAGE" else (f"₹{int(value)} OFF" if discount_type == "FLAT_AMOUNT" else f"SPECIAL ₹{int(value)}")
+        )
+        update_fields = {
+            "variants": updated_variants,
+            "discountConfig": {
+                "isActive": True,
+                "discountType": discount_type,
+                "value": value,
+                "label": badge_label,
+                "updatedAt": datetime.now(timezone.utc).isoformat(),
+            },
+            "discountBadge": badge_label,
+            "updatedAt": datetime.now(timezone.utc).isoformat(),
+        }
+        if payload.get("syncBadgeText"):
+            update_fields["badgeText"] = badge_label
+
+    await products_col.update_one({"_id": product["_id"]}, {"$set": update_fields})
+    updated = await products_col.find_one({"_id": product["_id"]})
     return {"success": True, "product": clean_mongo_doc(updated)}
 
 
 @app.delete("/api/admin/products/{product_id}")
 @app.delete("/api/products/{product_id}")
-async def delete_product(product_id: str):
+async def delete_product(product_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     res = await products_col.delete_one({"$or": [{"id": product_id}, {"slug": product_id}]})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -1290,24 +2508,29 @@ async def get_collections():
     return {"collections": clean_mongo_docs(items)}
 
 
+@app.get("/api/admin/collections")
+async def get_admin_collections(admin: Dict[str, Any] = Depends(require_admin_user)):
+    return await get_collections()
+
+
 @app.get("/api/collections/{slug}")
 async def get_collection_by_slug(slug: str):
     col_doc = await collections_col.find_one({"$or": [{"slug": slug}, {"id": slug}]})
 
-    # Find matching products
+    # Find matching products across categoryIds, collectionIds, category, and tags
     query = {}
     if slug == "bestsellers":
-        query = {"isBestseller": True}
+        query = {"$or": [{"isBestseller": True}, {"collectionIds": "col-bestsellers"}]}
     elif slug == "bambooless-incense-sticks":
-        query = {"$or": [{"category": "Bambooless Incense"}, {"tags": "bambooless"}, {"category": "cat-incense"}]}
+        query = {"$or": [{"categoryIds": "cat-incense"}, {"category": "cat-incense"}, {"category": "Bambooless Incense"}, {"tags": "bambooless"}]}
     elif slug == "organic-havan-cups":
-        query = {"$or": [{"category": "Havan Cups"}, {"tags": "havan-cups"}, {"category": "cat-havan-cups"}]}
+        query = {"$or": [{"categoryIds": "cat-havan"}, {"category": "cat-havan"}, {"category": "Havan Cups"}, {"tags": "havan-cups"}]}
     elif slug == "charcoal-free-dhoop-cones":
-        query = {"$or": [{"category": "Dhoop Cones"}, {"tags": "dhoop"}, {"category": "cat-dhoop"}]}
+        query = {"$or": [{"categoryIds": "cat-dhoop"}, {"category": "cat-dhoop"}, {"category": "Dhoop Cones"}, {"tags": "dhoop"}]}
     elif slug == "alcohol-free-attar-sprays":
-        query = {"$or": [{"category": "Attar Sprays"}, {"tags": "attar"}, {"category": "cat-attar"}]}
+        query = {"$or": [{"categoryIds": "cat-attar"}, {"category": "cat-attar"}, {"category": "Attar Sprays"}, {"tags": "attar"}]}
     elif slug == "curated-puja-combos":
-        query = {"$or": [{"category": "Combos & Gifts"}, {"tags": "combos"}, {"category": "cat-combos"}]}
+        query = {"$or": [{"categoryIds": "cat-combos"}, {"category": "cat-combos"}, {"category": "Combos & Gifts"}, {"tags": "combos"}]}
     elif col_doc:
         col_id = col_doc.get("id", "")
         col_title = col_doc.get("title", "")
@@ -1315,6 +2538,8 @@ async def get_collection_by_slug(slug: str):
         or_clauses = [
             {"category": col_id},
             {"category": slug},
+            {"categoryIds": col_id},
+            {"categoryIds": slug},
             {"tags": slug},
             {"collectionIds": col_id},
             {"collectionIds": slug},
@@ -1324,12 +2549,7 @@ async def get_collection_by_slug(slug: str):
         query = {"$or": or_clauses}
 
     p_cursor = products_col.find(query)
-    products = await p_cursor.to_list(length=50)
-
-    # If a newly created collection has no assigned products yet, supply general catalog items
-    if len(products) == 0 and col_doc:
-        p_cursor_all = products_col.find({}).limit(12)
-        products = await p_cursor_all.to_list(length=12)
+    products = await p_cursor.to_list(length=100)
 
     # Fallback if no explicit collection doc found
     if not col_doc:
@@ -1347,7 +2567,7 @@ async def get_collection_by_slug(slug: str):
 
 
 @app.post("/api/admin/collections")
-async def create_collection(data: Dict[str, Any] = Body(...)):
+async def create_collection(data: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     new_id = f"col-{uuid.uuid4().hex[:8]}"
     data["id"] = new_id
     if not data.get("slug"):
@@ -1355,11 +2575,20 @@ async def create_collection(data: Dict[str, Any] = Body(...)):
     data["createdAt"] = datetime.now(timezone.utc).isoformat()
     await collections_col.insert_one(data)
     created = await collections_col.find_one({"id": new_id})
+    asyncio.create_task(
+        notify_subscribers_of_addition(
+            event_type="NEW_COLLECTION",
+            title=data.get("title") or data.get("name") or "New Collection",
+            subtitle=data.get("description") or "",
+            relative_path=f"/collections/{data['slug']}",
+            image_url=data.get("imageUrl") or "",
+        )
+    )
     return {"success": True, "collection": clean_mongo_doc(created)}
 
 
 @app.put("/api/admin/collections/{col_id}")
-async def update_collection(col_id: str, updates: Dict[str, Any] = Body(...)):
+async def update_collection(col_id: str, updates: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     if "_id" in updates:
         del updates["_id"]
     res = await collections_col.update_one(
@@ -1373,7 +2602,7 @@ async def update_collection(col_id: str, updates: Dict[str, Any] = Body(...)):
 
 
 @app.delete("/api/admin/collections/{col_id}")
-async def delete_collection(col_id: str):
+async def delete_collection(col_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     res = await collections_col.delete_one({"$or": [{"id": col_id}, {"slug": col_id}]})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Collection not found")
@@ -1408,7 +2637,6 @@ DEFAULT_DIYA_SHOWCASE = {
 
 
 @app.get("/api/banners")
-@app.get("/api/admin/banners")
 async def get_banners():
     cursor = banners_col.find({}).sort("sortOrder", 1)
     slides = await cursor.to_list(length=20)
@@ -1437,8 +2665,13 @@ async def get_banners():
     }
 
 
+@app.get("/api/admin/banners")
+async def get_admin_banners(admin: Dict[str, Any] = Depends(require_admin_user)):
+    return await get_banners()
+
+
 @app.post("/api/admin/banners")
-async def save_banners(payload: Dict[str, Any] = Body(...)):
+async def save_banners(payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     slides = payload.get("slides")
     promo_banner = payload.get("promoBanner")
     hampers = payload.get("hampers")
@@ -1475,12 +2708,24 @@ async def save_banners(payload: Dict[str, Any] = Body(...)):
         await promo_banner_col.insert_one(promo_banner)
 
     if seasonal_banners is not None:
+        prev_sb_count = await seasonal_banners_col.count_documents({})
         await seasonal_banners_col.delete_many({})
         for idx, sb in enumerate(seasonal_banners):
             if "_id" in sb:
                 del sb["_id"]
             sb["sortOrder"] = idx
             await seasonal_banners_col.insert_one(sb)
+        if len(seasonal_banners) > prev_sb_count and seasonal_banners[-1]:
+            newest = seasonal_banners[-1]
+            asyncio.create_task(
+                notify_subscribers_of_addition(
+                    event_type="NEW_OFFER",
+                    title=newest.get("heading") or "New Seasonal Offer",
+                    subtitle=newest.get("subheading") or "",
+                    relative_path=newest.get("ctaLink") or "/collections/bestsellers",
+                    image_url=newest.get("imageUrl") or newest.get("image") or "",
+                )
+            )
 
     if diya_showcase is not None:
         diya_showcase["id"] = "diya_showcase"
@@ -1492,7 +2737,6 @@ async def save_banners(payload: Dict[str, Any] = Body(...)):
 
 
 @app.get("/api/diya-showcase")
-@app.get("/api/admin/diya-showcase")
 async def get_diya_showcase():
     showcase = await diya_showcase_col.find_one({"id": "diya_showcase"})
     if not showcase:
@@ -1501,8 +2745,13 @@ async def get_diya_showcase():
     return clean_mongo_doc(showcase)
 
 
+@app.get("/api/admin/diya-showcase")
+async def get_admin_diya_showcase(admin: Dict[str, Any] = Depends(require_admin_user)):
+    return await get_diya_showcase()
+
+
 @app.post("/api/admin/diya-showcase")
-async def save_diya_showcase(payload: Dict[str, Any] = Body(...)):
+async def save_diya_showcase(payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     payload["id"] = "diya_showcase"
     if "_id" in payload:
         del payload["_id"]
@@ -1514,22 +2763,34 @@ async def save_diya_showcase(payload: Dict[str, Any] = Body(...)):
 # Admin Media Direct Upload API
 # ==============================================================================
 @app.post("/api/admin/upload")
+@app.post("/api/admin/upload-video")
 async def upload_admin_media(file: UploadFile = File(...), admin: Dict[str, Any] = Depends(require_admin_user)):
-    """Directly uploads admin image file, saves to static /uploads directory, and returns path."""
+    """Directly uploads admin image/video file (up to 35MB), saves to static /uploads directory, and returns path."""
     try:
-        allowed_extensions = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".avif"}
+        allowed_extensions = {
+            ".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".avif",
+            ".mp4", ".webm", ".mov", ".m4v", ".ogg",
+        }
         orig_name = file.filename or "uploaded_media.jpg"
         ext = os.path.splitext(orig_name)[1].lower()
         if not ext or ext not in allowed_extensions:
             ext = ".jpg"
 
         clean_base = re.sub(r'[^a-zA-Z0-9_-]', '_', os.path.splitext(orig_name)[0])[:30]
-        safe_name = f"{uuid.uuid4().hex[:10]}_{clean_base}{ext}"
+        is_video = ext in {".mp4", ".webm", ".mov", ".m4v", ".ogg"}
+        prefix = "video_" if is_video else "upload_"
+        safe_name = f"{prefix}{uuid.uuid4().hex[:10]}_{clean_base}{ext}"
         file_path = os.path.join(UPLOADS_DIR, safe_name)
 
         contents = await file.read()
         if len(contents) == 0:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        max_size = 35 * 1024 * 1024
+        if len(contents) > max_size:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File exceeds maximum allowed size of 35MB (Uploaded: {len(contents) / (1024 * 1024):.2f}MB)",
+            )
 
         with open(file_path, "wb") as f:
             f.write(contents)
@@ -1540,8 +2801,11 @@ async def upload_admin_media(file: UploadFile = File(...), admin: Dict[str, Any]
             "url": file_url,
             "filename": safe_name,
             "size": len(contents),
+            "mediaType": "video" if is_video else "image",
             "message": "File uploaded successfully to server.",
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Upload error: {str(e)}")
 
@@ -1571,6 +2835,10 @@ async def upload_admin_media_base64(payload: Dict[str, Any] = Body(...), admin: 
         file_path = os.path.join(UPLOADS_DIR, safe_name)
 
         file_bytes = base64.b64decode(b64_str)
+        if not file_bytes:
+            raise HTTPException(status_code=400, detail="Decoded image is empty.")
+        if len(file_bytes) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Image exceeds maximum allowed size of 15MB.")
         with open(file_path, "wb") as f:
             f.write(file_bytes)
 
@@ -1582,6 +2850,8 @@ async def upload_admin_media_base64(payload: Dict[str, Any] = Body(...), admin: 
             "size": len(file_bytes),
             "message": "Base64 image saved successfully.",
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Base64 save error: {str(e)}")
 
@@ -1589,8 +2859,17 @@ async def upload_admin_media_base64(payload: Dict[str, Any] = Body(...), admin: 
 # ==============================================================================
 # Brand Identity & Storefront Settings API
 # ==============================================================================
+DEFAULT_HEADER_MENUS = [
+    {"id": "menu-attar", "label": "Alcohol-Free Attar", "href": "/collections/alcohol-free-attar-sprays", "isNew": True, "hasMegaMenu": False, "isVisible": True, "openInNewTab": False},
+    {"id": "menu-shop", "label": "Pooja Shop", "href": "/collections", "isNew": False, "hasMegaMenu": True, "isVisible": True, "openInNewTab": False},
+    {"id": "menu-bestsellers", "label": "Bestsellers", "href": "/collections/bestsellers", "isNew": False, "hasMegaMenu": False, "isVisible": True, "openInNewTab": False},
+    {"id": "menu-combos", "label": "Best Seller Combo", "href": "/collections/curated-puja-combos", "isNew": False, "hasMegaMenu": False, "isVisible": True, "openInNewTab": False},
+    {"id": "menu-mission", "label": "Our Mission", "href": "/pages/about-us", "isNew": False, "hasMegaMenu": False, "isVisible": True, "openInNewTab": False},
+    {"id": "menu-journal", "label": "Journal", "href": "/blogs", "isNew": False, "hasMegaMenu": False, "isVisible": True, "openInNewTab": False},
+]
+
+
 @app.get("/api/settings")
-@app.get("/api/admin/settings")
 async def get_site_settings():
     settings = await settings_col.find_one({"id": "site_settings"})
     if not settings:
@@ -1616,11 +2895,19 @@ async def get_site_settings():
             "gstin": "07AABCU9603R1ZM",
             "instagram": "https://instagram.com/vedapavitra",
             "youtube": "https://youtube.com/@vedapavitra",
+            "headerMenus": DEFAULT_HEADER_MENUS,
             "updatedAt": datetime.now(timezone.utc).isoformat(),
         }
         await settings_col.insert_one(default_settings)
         settings = default_settings
+    elif "headerMenus" not in settings or not isinstance(settings.get("headerMenus"), list):
+        settings["headerMenus"] = DEFAULT_HEADER_MENUS
     return clean_mongo_doc(settings)
+
+
+@app.get("/api/admin/settings")
+async def get_admin_site_settings(admin: Dict[str, Any] = Depends(require_admin_user)):
+    return await get_site_settings()
 
 
 @app.post("/api/admin/settings")
@@ -1633,6 +2920,94 @@ async def save_site_settings(payload: Dict[str, Any] = Body(...), admin: Dict[st
     await settings_col.update_one({"id": "site_settings"}, {"$set": payload}, upsert=True)
     saved = await settings_col.find_one({"id": "site_settings"})
     return {"success": True, "message": "Brand identity & settings saved successfully", "settings": clean_mongo_doc(saved)}
+
+
+@app.get("/api/admin/routes-catalog")
+async def get_dynamic_routes_catalog(admin: Dict[str, Any] = Depends(require_admin_user)):
+    """Dynamically analyzes all storefront static pages, collections, categories, products, and blog posts."""
+    core_pages = [
+        {"label": "Home Page", "path": "/", "group": "Core Pages", "meta": "Main Storefront Landing"},
+        {"label": "All Collections Catalog", "path": "/collections", "group": "Core Pages", "meta": "Browse All Categories"},
+        {"label": "Bestsellers Showcase", "path": "/collections/bestsellers", "group": "Core Pages", "meta": "Top Selling Products"},
+        {"label": "Product Search", "path": "/search", "group": "Core Pages", "meta": "Search Page"},
+        {"label": "Sacred Journal & Blogs", "path": "/blogs", "group": "Core Pages", "meta": "Editorial & Puja Guides"},
+        {"label": "Track Your Order", "path": "/track-order", "group": "Core Pages", "meta": "Live Dispatch Lookup"},
+        {"label": "Shopping Cart", "path": "/cart", "group": "Core Pages", "meta": "Full Cart View"},
+        {"label": "Checkout", "path": "/checkout", "group": "Core Pages", "meta": "Order Placement"},
+        {"label": "Devotee Account", "path": "/account", "group": "Core Pages", "meta": "Profile & Saved Addresses"},
+        {"label": "Order History", "path": "/account/orders", "group": "Core Pages", "meta": "Customer Orders"},
+        {"label": "Sacred Wishlist", "path": "/account/wishlist", "group": "Core Pages", "meta": "Saved Favorites"},
+        {"label": "About Our Mission", "path": "/pages/about-us", "group": "Brand & Policies", "meta": "Brand Philosophy"},
+        {"label": "Wholesale / Mandir Bulk", "path": "/pages/wholesale", "group": "Brand & Policies", "meta": "Temple & Ashram Orders"},
+        {"label": "Contact & Seva Desk", "path": "/pages/contact", "group": "Brand & Policies", "meta": "Customer Support"},
+        {"label": "FAQs & Vidhi Help", "path": "/pages/faq", "group": "Brand & Policies", "meta": "Frequently Asked Questions"},
+        {"label": "Shipping Policy", "path": "/pages/shipping-policy", "group": "Brand & Policies", "meta": "Delivery & Dispatch"},
+        {"label": "Return & Refund Policy", "path": "/pages/return-refund-policy", "group": "Brand & Policies", "meta": "Replacement Rules"},
+        {"label": "Privacy Policy", "path": "/pages/privacy-policy", "group": "Brand & Policies", "meta": "Privacy & Data"},
+        {"label": "Terms & Conditions", "path": "/pages/terms-and-conditions", "group": "Brand & Policies", "meta": "Terms of Service"},
+    ]
+
+    seen_paths = {p["path"] for p in core_pages}
+    routes: List[Dict[str, Any]] = list(core_pages)
+
+    # Dynamic Collections / Categories (MongoDB + Default Categories)
+    cat_res = await get_categories()
+    for c in cat_res.get("categories", []):
+        slug = c.get("slug")
+        if not slug:
+            continue
+        path = f"/collections/{slug}"
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
+        routes.append({
+            "label": c.get("name") or c.get("title") or slug,
+            "path": path,
+            "group": "Collections & Categories",
+            "meta": "Category / Collection",
+        })
+
+    # Dynamic Active Products
+    prods = await products_col.find({}, {"id": 1, "slug": 1, "title": 1, "category": 1}).sort("title", 1).to_list(length=250)
+    for p in prods:
+        slug = p.get("slug")
+        if not slug:
+            continue
+        path = f"/products/{slug}"
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
+        routes.append({
+            "label": p.get("title") or slug,
+            "path": path,
+            "group": "Products",
+            "meta": p.get("category") or "Product Page",
+        })
+
+    # Dynamic Published Blogs
+    blogs = await blogs_col.find({}, {"id": 1, "slug": 1, "title": 1, "category": 1}).sort("publishedAt", -1).to_list(length=150)
+    for b in blogs:
+        slug = b.get("slug")
+        if not slug:
+            continue
+        path = f"/blogs/{slug}"
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
+        routes.append({
+            "label": b.get("title") or slug,
+            "path": path,
+            "group": "Journal / Blogs",
+            "meta": b.get("category") or "Article",
+        })
+
+    counts = {
+        "core": len([r for r in routes if r["group"] in ("Core Pages", "Brand & Policies")]),
+        "collections": len([r for r in routes if r["group"] == "Collections & Categories"]),
+        "products": len([r for r in routes if r["group"] == "Products"]),
+        "blogs": len([r for r in routes if r["group"] == "Journal / Blogs"]),
+    }
+    return {"success": True, "routes": routes, "counts": counts}
 
 
 # ==============================================================================
@@ -1649,7 +3024,7 @@ async def get_public_sections():
 
 
 @app.get("/api/admin/sections")
-async def get_admin_sections():
+async def get_admin_sections(admin: Dict[str, Any] = Depends(require_admin_user)):
     """Returns all sections for admin customizer."""
     cursor = sections_col.find({}).sort("sortOrder", 1)
     sections = await cursor.to_list(length=100)
@@ -1718,8 +3093,32 @@ async def reset_admin_sections(admin: Dict[str, Any] = Depends(require_admin_use
 # Orders & Fulfillment API
 # ==============================================================================
 @app.get("/api/orders")
+async def get_user_orders(request: Request, limit: int = 50):
+    token = request.cookies.get("vedapavitra_session")
+    if not token:
+        auth_header = request.headers.get("Authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Authentication required to view orders")
+    payload = get_authenticated_user_from_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    if payload.get("role") in ("ADMIN", "SUPER_ADMIN"):
+        cursor = orders_col.find({}).sort("createdAt", -1).limit(limit)
+    else:
+        cursor = orders_col.find({
+            "$or": [
+                {"userId": payload.get("id")},
+                {"customerEmail": (payload.get("email") or "").lower()},
+            ]
+        }).sort("createdAt", -1).limit(limit)
+    orders = await cursor.to_list(length=limit)
+    return {"orders": clean_mongo_docs(orders), "total": len(orders)}
+
+
 @app.get("/api/admin/orders")
-async def get_orders(limit: int = 50):
+async def get_orders(limit: int = 50, admin: Dict[str, Any] = Depends(require_admin_user)):
     cursor = orders_col.find({}).sort("createdAt", -1).limit(limit)
     orders = await cursor.to_list(length=limit)
     return {"orders": clean_mongo_docs(orders), "total": len(orders)}
@@ -1728,13 +3127,17 @@ async def get_orders(limit: int = 50):
 @app.get("/api/orders/track/{query}")
 async def track_order_public(query: str):
     clean_q = query.strip()
+    if len(clean_q) < 4:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter at least 4 characters of your exact Order ID, Delivery Bill ID, or Phone number.",
+        )
     regex_q = re.compile(f"^{re.escape(clean_q)}$", re.IGNORECASE)
-    
-    # Match orderNumber, billId, consignmentId, trackingNumber, or phone
+
+    # Match exact orderNumber, billId, consignmentId, trackingNumber, or phone (no partial wildcard enumeration)
     filter_query = {
         "$or": [
             {"orderNumber": {"$regex": regex_q}},
-            {"orderNumber": {"$regex": re.compile(re.escape(clean_q), re.IGNORECASE)}},
             {"billId": {"$regex": regex_q}},
             {"consignmentId": {"$regex": regex_q}},
             {"trackingNumber": {"$regex": regex_q}},
@@ -1775,6 +3178,7 @@ async def get_order_by_number(order_number: str):
 @app.post("/api/checkout")
 @app.post("/api/orders")
 async def create_order(order_data: Dict[str, Any] = Body(...)):
+    order_data.pop("_id", None)
     now = datetime.now(timezone.utc).isoformat()
     order_num = f"VP-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
 
@@ -1842,16 +3246,39 @@ async def create_order(order_data: Dict[str, Any] = Body(...)):
     }
     await payments_col.insert_one(payment_record)
 
-    # Decrement inventory stock in MongoDB
+    # Decrement inventory stock in MongoDB & create active Subscriptions if subscribed
     items = order_data.get("items", [])
     for itm in items:
         p_id = itm.get("productId")
-        qty = itm.get("quantity", 1)
+        qty = max(1, min(999, int(itm.get("quantity") or 1)))
         if p_id:
             await products_col.update_one(
                 {"id": p_id},
                 {"$inc": {"inventoryQuantity": -qty, "totalSold": qty}},
             )
+        if itm.get("isSubscription") or itm.get("purchaseType") == "SUBSCRIPTION":
+            cadence_days = max(7, int(itm.get("cadenceDays") or 30))
+            next_refill = (datetime.now(timezone.utc) + timedelta(days=cadence_days)).isoformat()
+            sub_doc = {
+                "id": f"sub-{uuid.uuid4().hex[:8]}",
+                "userId": user.get("id") if user else order_data.get("userId") or "",
+                "customerEmail": order_data.get("customerEmail", ""),
+                "customerPhone": order_data.get("shippingAddress", {}).get("phone") or order_data.get("phone", ""),
+                "orderNumber": order_num,
+                "productId": p_id,
+                "variantId": itm.get("variantId") or "",
+                "title": itm.get("title") or (itm.get("product") or {}).get("title") or "Sacred Refill Pack",
+                "variantTitle": itm.get("variantTitle") or (itm.get("variant") or {}).get("title") or "Standard Pack",
+                "image": itm.get("image") or "",
+                "price": float(itm.get("price") or 0),
+                "quantity": int(qty),
+                "cadenceDays": cadence_days,
+                "nextRefillDate": next_refill,
+                "status": "ACTIVE",
+                "createdAt": now,
+                "updatedAt": now,
+            }
+            await subscriptions_col.insert_one(sub_doc)
 
     created_order = await orders_col.find_one({"orderNumber": order_num})
     clean_order = clean_mongo_doc(created_order)
@@ -1886,7 +3313,7 @@ async def create_order(order_data: Dict[str, Any] = Body(...)):
 @app.patch("/api/admin/orders/{order_id}")
 @app.put("/api/admin/orders/{order_id}")
 @app.put("/api/admin/orders/{order_id}/status")
-async def update_order_status(order_id: str, payload: Dict[str, Any] = Body(...)):
+async def update_order_status(order_id: str, payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     now = datetime.now(timezone.utc).isoformat()
     year = datetime.now().strftime("%Y")
 
@@ -1952,7 +3379,7 @@ async def update_order_status(order_id: str, payload: Dict[str, Any] = Body(...)
 
 
 @app.post("/api/admin/orders/{order_id}/accept")
-async def accept_order_and_generate_bill(order_id: str, payload: Dict[str, Any] = Body(default={})):
+async def accept_order_and_generate_bill(order_id: str, payload: Dict[str, Any] = Body(default={}), admin: Dict[str, Any] = Depends(require_admin_user)):
     """Convenience endpoint to accept an order and generate an attachable delivery bill"""
     accept_payload = {
         "status": "PROCESSING",
@@ -1960,11 +3387,11 @@ async def accept_order_and_generate_bill(order_id: str, payload: Dict[str, Any] 
         "generateBill": True,
         **payload,
     }
-    return await update_order_status(order_id, accept_payload)
+    return await update_order_status(order_id, accept_payload, admin=admin)
 
 
 @app.post("/api/admin/orders/batch-accept")
-async def batch_accept_orders(payload: Dict[str, Any] = Body(default={})):
+async def batch_accept_orders(payload: Dict[str, Any] = Body(default={}), admin: Dict[str, Any] = Depends(require_admin_user)):
     """Accept multiple or all orders at once and generate delivery bills, parcel box IDs, and tracking numbers"""
     order_ids = payload.get("orderIds")  # Optional list of specific IDs
     target_status = payload.get("status", "PROCESSING")
@@ -2029,7 +3456,7 @@ async def batch_accept_orders(payload: Dict[str, Any] = Body(default={})):
 
 
 @app.post("/api/admin/orders/{order_id}/whatsapp-dispatch")
-async def log_whatsapp_dispatch(order_id: str, payload: Dict[str, Any] = Body(default={})):
+async def log_whatsapp_dispatch(order_id: str, payload: Dict[str, Any] = Body(default={}), admin: Dict[str, Any] = Depends(require_admin_user)):
     """Logs WhatsApp dispatch notification to activity log and updates order with dispatch history"""
     order = await orders_col.find_one({"$or": [{"id": order_id}, {"orderNumber": order_id}]})
     if not order:
@@ -2064,9 +3491,8 @@ async def log_whatsapp_dispatch(order_id: str, payload: Dict[str, Any] = Body(de
 # ==============================================================================
 # Payments Audit API
 # ==============================================================================
-@app.get("/api/payments")
 @app.get("/api/admin/payments")
-async def get_payments(limit: int = 50):
+async def get_payments(limit: int = 50, admin: Dict[str, Any] = Depends(require_admin_user)):
     cursor = payments_col.find({}).sort("createdAt", -1).limit(limit)
     payments = await cursor.to_list(length=limit)
 
@@ -2097,16 +3523,20 @@ async def get_payments(limit: int = 50):
 # Promotions API
 # ==============================================================================
 @app.get("/api/promotions")
-@app.get("/api/admin/promotions")
-@app.get("/api/admin/promotions/list")
 async def get_promotions():
     cursor = coupons_col.find({})
     items = await cursor.to_list(length=100)
     return {"success": True, "coupons": clean_mongo_docs(items)}
 
 
+@app.get("/api/admin/promotions")
+@app.get("/api/admin/promotions/list")
+async def get_admin_promotions(admin: Dict[str, Any] = Depends(require_admin_user)):
+    return await get_promotions()
+
+
 @app.post("/api/admin/promotions")
-async def create_promotion(data: Dict[str, Any] = Body(...)):
+async def create_promotion(data: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     new_id = f"cpn-{uuid.uuid4().hex[:8]}"
     data["id"] = new_id
     data["code"] = (data.get("code") or "").strip().upper()
@@ -2115,11 +3545,21 @@ async def create_promotion(data: Dict[str, Any] = Body(...)):
     data["createdAt"] = datetime.now(timezone.utc).isoformat()
     await coupons_col.insert_one(data)
     created = await coupons_col.find_one({"id": new_id})
+    if data.get("isActive", True) and data.get("code"):
+        asyncio.create_task(
+            notify_subscribers_of_addition(
+                event_type="NEW_OFFER",
+                title=data.get("description") or f"Special Offer Code: {data['code']}",
+                subtitle=f"Use coupon code {data['code']} on your next VedaPavitra order.",
+                relative_path="/collections/bestsellers",
+                coupon_code=data["code"],
+            )
+        )
     return {"success": True, "coupon": clean_mongo_doc(created)}
 
 
 @app.patch("/api/admin/promotions")
-async def patch_admin_promotion(payload: Dict[str, Any] = Body(...)):
+async def patch_admin_promotion(payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     coupon_id = payload.get("id")
     updates = payload.get("updates", {})
     if not coupon_id:
@@ -2137,7 +3577,7 @@ async def patch_admin_promotion(payload: Dict[str, Any] = Body(...)):
 
 
 @app.put("/api/admin/promotions/{code}/toggle")
-async def toggle_promotion(code: str):
+async def toggle_promotion(code: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     coupon = await coupons_col.find_one({"code": code.upper()})
     if not coupon:
         raise HTTPException(status_code=404, detail="Coupon not found")
@@ -2150,23 +3590,144 @@ async def toggle_promotion(code: str):
 # ==============================================================================
 # Reviews, Inquiries, Newsletter & Content
 # ==============================================================================
+@app.post("/api/reviews/upload")
+async def upload_review_media(file: UploadFile = File(...)):
+    """Public upload endpoint for customer unboxing photos, unboxing videos, and reviewer profile photos."""
+    allowed_images = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
+    allowed_videos = {".mp4", ".webm", ".mov", ".m4v", ".ogg"}
+    orig_name = file.filename or "review_media.jpg"
+    ext = os.path.splitext(orig_name)[1].lower()
+    if ext not in allowed_images and ext not in allowed_videos:
+        raise HTTPException(status_code=400, detail="Unsupported media format. Upload PNG/JPG/WebP or MP4/WebM/MOV.")
+
+    contents = await file.read()
+    is_video = ext in allowed_videos
+    max_size = (35 if is_video else 10) * 1024 * 1024
+    if len(contents) > max_size:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File exceeds maximum allowed size of {'35MB' if is_video else '10MB'}.",
+        )
+
+    prefix = "rev_video_" if is_video else "rev_img_"
+    unique_name = f"{prefix}{uuid.uuid4().hex[:10]}{ext}"
+    filepath = os.path.join(UPLOADS_DIR, unique_name)
+    with open(filepath, "wb") as f:
+        f.write(contents)
+    return {
+        "success": True,
+        "url": f"/uploads/{unique_name}",
+        "mediaType": "video" if is_video else "image",
+        "filename": unique_name,
+    }
+
+
 @app.get("/api/reviews")
-async def get_reviews(productId: Optional[str] = None):
-    query = {"productId": productId} if productId else {}
-    cursor = reviews_col.find(query).sort("createdAt", -1).limit(50)
-    items = await cursor.to_list(length=50)
-    return {"reviews": clean_mongo_docs(items)}
+async def get_reviews(productId: Optional[str] = None, limit: int = 50):
+    if productId:
+        query = {"$or": [{"productId": productId}, {"productSlug": productId}]}
+        cursor = reviews_col.find(query).sort("createdAt", -1).limit(limit)
+        items = await cursor.to_list(length=limit)
+        return {"success": True, "reviews": clean_mongo_docs(items), "total": len(items)}
+
+    cursor = reviews_col.find({}).sort("createdAt", -1).limit(limit)
+    items = await cursor.to_list(length=limit)
+    if not items:
+        for r in DEFAULT_REVIEWS:
+            await reviews_col.insert_one(r.copy())
+        items = DEFAULT_REVIEWS
+    return {"success": True, "reviews": clean_mongo_docs(items), "total": len(items)}
 
 
 @app.post("/api/reviews")
-async def create_review(review_data: Dict[str, Any] = Body(...)):
+async def create_customer_review(request: Request, review_data: Dict[str, Any] = Body(...)):
+    body_text = (review_data.get("body") or review_data.get("content") or "").strip()
+    if not body_text:
+        raise HTTPException(status_code=400, detail="Review details are required")
+
+    # Auto-recognize logged-in user identity directly from session/Bearer token
+    auth_user_doc = None
+    try:
+        token = request.cookies.get("vedapavitra_session")
+        if not token:
+            auth_header = request.headers.get("Authorization")
+            if auth_header and auth_header.startswith("Bearer "):
+                token = auth_header[7:].strip()
+        if token:
+            payload = get_authenticated_user_from_token(token)
+            if payload:
+                auth_user_doc = await users_col.find_one(
+                    {"$or": [{"id": payload.get("id")}, {"email": payload.get("email")}]}
+                )
+    except Exception:
+        auth_user_doc = None
+
+    account_name = ""
+    account_avatar = ""
+    if auth_user_doc:
+        account_name = f"{auth_user_doc.get('firstName', '')} {auth_user_doc.get('lastName', '')}".strip()
+        if not account_name:
+            account_name = (auth_user_doc.get("email") or auth_user_doc.get("phone") or "").split("@")[0]
+        account_avatar = (auth_user_doc.get("avatar") or auth_user_doc.get("profilePhoto") or "").strip()
+
+    reviewer_name = account_name or (review_data.get("reviewerName") or review_data.get("author") or "").strip()
+    if not reviewer_name:
+        raise HTTPException(status_code=400, detail="Please sign in or provide reviewer identity")
+
+    product_id = (review_data.get("productId") or "").strip()
+    product_doc = None
+    if product_id:
+        product_doc = await products_col.find_one({"$or": [{"id": product_id}, {"slug": product_id}]})
+
+    unboxing_images = [str(u).strip() for u in (review_data.get("unboxingImages") or []) if str(u).strip()]
+    primary_img = (review_data.get("imageUrl") or "").strip() or (unboxing_images[0] if unboxing_images else "")
+    unboxing_video = (review_data.get("unboxingVideo") or review_data.get("videoUrl") or "").strip()
+    reviewer_avatar = account_avatar or (review_data.get("reviewerAvatar") or review_data.get("avatar") or "").strip()
+
+    rating_val = max(1, min(5, int(review_data.get("rating") or 5)))
+    now_iso = datetime.now(timezone.utc).isoformat()
     new_id = f"rev-{uuid.uuid4().hex[:8]}"
-    review_data["id"] = new_id
-    review_data["isVerifiedBuyer"] = True
-    review_data["createdAt"] = datetime.now(timezone.utc).isoformat()
-    await reviews_col.insert_one(review_data)
+
+    doc = {
+        "id": new_id,
+        "productId": product_doc.get("id") if product_doc else product_id,
+        "productSlug": product_doc.get("slug") if product_doc else (review_data.get("productSlug") or ""),
+        "productTitle": product_doc.get("title") if product_doc else (review_data.get("productTitle") or review_data.get("productName") or "VedaPavitra Product"),
+        "productName": product_doc.get("title") if product_doc else (review_data.get("productName") or review_data.get("productTitle") or "VedaPavitra Product"),
+        "reviewerName": reviewer_name,
+        "author": reviewer_name,
+        "reviewerAvatar": reviewer_avatar,
+        "avatar": reviewer_avatar,
+        "location": (review_data.get("location") or "India").strip(),
+        "rating": rating_val,
+        "title": (review_data.get("title") or "").strip() or f"{rating_val}★ Verified Review",
+        "body": body_text,
+        "content": body_text,
+        "imageUrl": primary_img,
+        "unboxingImages": unboxing_images,
+        "unboxingVideo": unboxing_video,
+        "videoUrl": unboxing_video,
+        "isVerified": True,
+        "verifiedBuyer": True,
+        "isVerifiedBuyer": True,
+        "createdAt": now_iso,
+        "updatedAt": now_iso,
+    }
+    await reviews_col.insert_one(doc)
+
+    # Update product's review metrics
+    if product_doc:
+        prod_revs = await reviews_col.find({"productId": product_doc["id"]}).to_list(length=500)
+        if prod_revs:
+            avg_rating = round(sum(float(r.get("rating") or 5) for r in prod_revs) / len(prod_revs), 1)
+            await products_col.update_one(
+                {"_id": product_doc["_id"]},
+                {"$set": {"ratingAverage": avg_rating, "ratingCount": len(prod_revs)}},
+            )
+
     created = await reviews_col.find_one({"id": new_id})
-    return {"success": True, "review": clean_mongo_doc(created)}
+    clean_created = clean_mongo_doc(created)
+    return {"success": True, "review": clean_created, "data": clean_created}
 
 
 @app.get("/api/faqs")
@@ -2197,14 +3758,14 @@ async def get_blog_by_slug(slug: str):
 
 
 @app.get("/api/admin/blogs")
-async def get_admin_blogs():
+async def get_admin_blogs(admin: Dict[str, Any] = Depends(require_admin_user)):
     cursor = blogs_col.find({}).sort("publishedAt", -1)
     items = await cursor.to_list(length=100)
     return {"blogs": clean_mongo_docs(items)}
 
 
 @app.post("/api/admin/blogs")
-async def create_blog(data: Dict[str, Any] = Body(...)):
+async def create_blog(data: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     title = (data.get("title") or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="Article title is required")
@@ -2241,11 +3802,21 @@ async def create_blog(data: Dict[str, Any] = Body(...)):
 
     await blogs_col.insert_one(blog_doc)
     created = await blogs_col.find_one({"id": new_id})
+    if blog_doc.get("isPublished", True):
+        asyncio.create_task(
+            notify_subscribers_of_addition(
+                event_type="NEW_BLOG",
+                title=blog_doc["title"],
+                subtitle=blog_doc.get("excerpt") or "",
+                relative_path=f"/blogs/{blog_doc['slug']}",
+                image_url=blog_doc.get("coverImage") or "",
+            )
+        )
     return {"success": True, "blog": clean_mongo_doc(created)}
 
 
 @app.put("/api/admin/blogs/{id_or_slug}")
-async def update_blog(id_or_slug: str, data: Dict[str, Any] = Body(...)):
+async def update_blog(id_or_slug: str, data: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     query = {"$or": [{"id": id_or_slug}, {"slug": id_or_slug}]}
     blog = await blogs_col.find_one(query)
     if not blog:
@@ -2263,7 +3834,7 @@ async def update_blog(id_or_slug: str, data: Dict[str, Any] = Body(...)):
 
 
 @app.delete("/api/admin/blogs/{id_or_slug}")
-async def delete_blog(id_or_slug: str):
+async def delete_blog(id_or_slug: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     query = {"$or": [{"id": id_or_slug}, {"slug": id_or_slug}]}
     res = await blogs_col.delete_one(query)
     if res.deleted_count == 0:
@@ -2271,83 +3842,74 @@ async def delete_blog(id_or_slug: str):
     return {"success": True, "message": "Article deleted successfully"}
 
 
-@app.post("/api/admin/upload")
-@app.post("/api/admin/upload-video")
-async def upload_file(file: UploadFile = File(...)):
-    try:
-        allowed_extensions = {
-            ".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".avif",
-            ".mp4", ".webm", ".mov", ".m4v", ".ogg"
-        }
-        orig_name = file.filename or "media.jpg"
-        ext = os.path.splitext(orig_name)[1].lower()
-        if not ext or ext not in allowed_extensions:
-            ext = ".jpg"
-
-        contents = await file.read()
-        max_size = 35 * 1024 * 1024  # 35MB limit
-        if len(contents) > max_size:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File exceeds maximum allowed size of 35MB (Uploaded: {len(contents) / (1024 * 1024):.2f}MB)"
-            )
-
-        is_video = ext in {".mp4", ".webm", ".mov", ".m4v", ".ogg"}
-        prefix = "video_" if is_video else "upload_"
-        unique_name = f"{prefix}{uuid.uuid4().hex[:10]}{ext}"
-        filepath = os.path.join(UPLOADS_DIR, unique_name)
-        with open(filepath, "wb") as f:
-            f.write(contents)
-        url = f"/uploads/{unique_name}"
-        return {
-            "success": True,
-            "url": url,
-            "filename": unique_name,
-            "size": len(contents),
-            "mediaType": "video" if is_video else "image"
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
-
-
-@app.post("/api/admin/upload-base64")
-async def upload_base64(data: Dict[str, Any] = Body(...)):
-    try:
-        raw_b64 = data.get("data", "")
-        filename = data.get("filename", "image.jpg")
-        ext = os.path.splitext(filename)[1].lower() or ".jpg"
-        if "," in raw_b64:
-            raw_b64 = raw_b64.split(",")[1]
-        file_bytes = base64.b64decode(raw_b64)
-        unique_name = f"upload_{uuid.uuid4().hex[:10]}{ext}"
-        filepath = os.path.join(UPLOADS_DIR, unique_name)
-        with open(filepath, "wb") as f:
-            f.write(file_bytes)
-        url = f"/uploads/{unique_name}"
-        return {"success": True, "url": url}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Base64 upload failed: {str(e)}")
-
-
 @app.post("/api/newsletter")
 async def subscribe_newsletter(data: Dict[str, Any] = Body(...)):
     email = (data.get("email") or "").strip().lower()
-    if not email:
-        raise HTTPException(status_code=400, detail="Valid email is required")
+    if not email or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
 
+    now_iso = datetime.now(timezone.utc).isoformat()
     existing = await newsletter_col.find_one({"email": email})
-    if not existing:
-        await newsletter_col.insert_one({
-            "email": email,
-            "subscribedAt": datetime.now(timezone.utc).isoformat(),
-        })
+    if existing:
+        token = existing.get("unsubscribeToken") or uuid.uuid4().hex
+        await newsletter_col.update_one(
+            {"_id": existing["_id"]},
+            {
+                "$set": {
+                    "status": "ACTIVE",
+                    "frequency": "weekly",
+                    "unsubscribeToken": token,
+                    "resubscribedAt": now_iso,
+                }
+            },
+        )
+        if existing.get("status") == "UNSUBSCRIBED":
+            await send_community_welcome_email(email, token)
+        return {
+            "success": True,
+            "alreadySubscribed": existing.get("status") != "UNSUBSCRIBED",
+            "message": "You are subscribed for weekly digests, new product alerts & offers (code VEDIC10)!",
+        }
+
+    token = uuid.uuid4().hex
+    await newsletter_col.insert_one({
+        "id": f"sub-{uuid.uuid4().hex[:8]}",
+        "email": email,
+        "status": "ACTIVE",
+        "frequency": "weekly",
+        "unsubscribeToken": token,
+        "subscribedAt": now_iso,
+        "lastDigestSentAt": None,
+    })
+
+    await send_community_welcome_email(email, token)
 
     return {
         "success": True,
-        "message": "Welcome to the VedaPavitra Spiritual Circle! 10% coupon VEDIC10 sent.",
+        "message": "Welcome to the VedaPavitra Community! Weekly digests & new product alerts enabled (use VEDIC10 for 10% off).",
     }
+
+
+@app.get("/api/newsletter/unsubscribe")
+async def unsubscribe_newsletter(token: str = Query("")):
+    if not token:
+        return HTMLResponse("<h3>Invalid unsubscribe link.</h3>", status_code=400)
+    res = await newsletter_col.update_one(
+        {"unsubscribeToken": token},
+        {"$set": {"status": "UNSUBSCRIBED", "unsubscribedAt": datetime.now(timezone.utc).isoformat()}},
+    )
+    if res.matched_count == 0:
+        return HTMLResponse("<h3>Subscription record not found or already removed.</h3>", status_code=404)
+    return HTMLResponse(
+        """
+        <html><body style="font-family:system-ui,sans-serif;background:#FBF9F5;color:#1E1915;text-align:center;padding:60px 20px;">
+          <div style="max-width:460px;margin:0 auto;background:#FFF;border:1px solid #EAE0D0;border-radius:16px;padding:32px;">
+            <h2 style="font-family:Georgia,serif;margin:0 0 10px;">Unsubscribed Successfully</h2>
+            <p style="color:#6E655E;font-size:14px;line-height:1.6;">You will no longer receive weekly community digests or product alert emails from VedaPavitra.</p>
+          </div>
+        </body></html>
+        """
+    )
 
 
 @app.post("/api/inquiries")
@@ -2423,7 +3985,73 @@ async def delete_inquiry(
 async def get_admin_newsletter(admin: Dict[str, Any] = Depends(require_admin_user)):
     cursor = newsletter_col.find({}).sort("subscribedAt", -1).limit(500)
     items = await cursor.to_list(length=500)
-    return {"success": True, "subscribers": clean_mongo_docs(items), "total": len(items)}
+    logs_cursor = email_logs_col.find({}).sort("sentAt", -1).limit(60)
+    logs = await logs_cursor.to_list(length=60)
+    cfg = await get_newsletter_email_config()
+    return {
+        "success": True,
+        "subscribers": clean_mongo_docs(items),
+        "total": len(items),
+        "emailLogs": clean_mongo_docs(logs),
+        "automation": {
+            "smtpConfigured": cfg["configured"],
+            "smtpHost": cfg["host"],
+            "smtpPort": cfg["port"],
+            "smtpUser": cfg["user"],
+            "smtpFrom": cfg["fromAddr"],
+            "siteBaseUrl": cfg["siteUrl"],
+            "hasPassword": bool(cfg["password"]),
+            "weeklyDigestEnabled": cfg["weeklyDigestEnabled"],
+            "autoNotifyAdditions": cfg["autoNotifyAdditions"],
+        },
+    }
+
+
+@app.put("/api/admin/newsletter/settings")
+async def update_newsletter_settings(
+    payload: Dict[str, Any] = Body(...),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    allowed = ["smtpHost", "smtpPort", "smtpUser", "smtpPass", "smtpFrom", "siteBaseUrl", "weeklyDigestEnabled", "autoNotifyAdditions"]
+    updates: Dict[str, Any] = {"updatedAt": datetime.now(timezone.utc).isoformat()}
+    for k in allowed:
+        if k in payload:
+            if k == "smtpPass" and payload[k] == "":
+                continue
+            updates[k] = payload[k]
+
+    await settings_col.update_one({"id": "store_settings"}, {"$set": updates}, upsert=True)
+    cfg = await get_newsletter_email_config()
+    return {
+        "success": True,
+        "message": "Email automation settings saved",
+        "smtpConfigured": cfg["configured"],
+    }
+
+
+@app.post("/api/admin/newsletter/send-digest")
+async def trigger_weekly_digest(
+    payload: Dict[str, Any] = Body(default={}),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    force_all = bool(payload.get("forceAll", True))
+    result = await send_weekly_digest_to_subscribers(force_all=force_all)
+    return {"success": True, **result}
+
+
+@app.post("/api/admin/newsletter/broadcast")
+async def send_newsletter_broadcast(
+    payload: Dict[str, Any] = Body(...),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    subject = (payload.get("subject") or "").strip()
+    message = (payload.get("message") or "").strip()
+    cta_text = (payload.get("ctaText") or "Explore Storefront").strip()
+    cta_path = (payload.get("ctaPath") or "/").strip()
+    if not subject or not message:
+        raise HTTPException(status_code=400, detail="Subject and message are required")
+    result = await send_custom_community_broadcast(subject, message, cta_text, cta_path)
+    return {"success": True, **result}
 
 
 @app.delete("/api/admin/newsletter/{identifier}")
@@ -2543,7 +4171,7 @@ async def add_cart_item(data: Dict[str, Any] = Body(...)):
     guest_token = data.get("guestToken", "gt_guest")
     product_id = data.get("productId")
     variant_id = data.get("variantId")
-    quantity = int(data.get("quantity", 1))
+    quantity = max(1, min(99, int(data.get("quantity", 1))))
 
     ID_ALIASES = {
         "prod-cow-ghee-havan-cups": "prod-havan-cups",
@@ -2572,17 +4200,35 @@ async def add_cart_item(data: Dict[str, Any] = Body(...)):
     if not variant and product.get("variants"):
         variant = product["variants"][0]
 
+    purchase_type = (data.get("purchaseType") or "ONE_TIME").upper()
+    is_subscription = purchase_type == "SUBSCRIPTION"
+    cadence_days = int(data.get("cadenceDays") or 30)
+    if cadence_days not in (15, 30, 60):
+        cadence_days = 30
+
     cart = await get_or_create_cart(guest_token)
     items = cart.get("items", [])
-    
+
     existing_idx = None
     for i, it in enumerate(items):
-        if it.get("productId") == product.get("id") and it.get("variantId") == (variant.get("id") if variant else None):
+        if (
+            it.get("productId") == product.get("id")
+            and it.get("variantId") == (variant.get("id") if variant else None)
+            and bool(it.get("isSubscription")) == is_subscription
+            and int(it.get("cadenceDays") or 30) == cadence_days
+        ):
             existing_idx = i
             break
 
-    price = variant.get("price", product.get("price", 299)) if variant else product.get("price", 299)
+    base_price = float(variant.get("price", product.get("price", 299)) if variant else product.get("price", 299))
+    price = max(1, round(base_price * 0.85)) if is_subscription else base_price
     image = (product.get("images", [{}])[0].get("url") if product.get("images") else "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=600&q=80")
+    base_var_title = variant.get("title") if variant else "Standard Pack"
+    display_var_title = (
+        f"{base_var_title} • Refill Every {cadence_days}d (15% Off)"
+        if is_subscription
+        else base_var_title
+    )
 
     if existing_idx is not None:
         items[existing_idx]["quantity"] += quantity
@@ -2593,11 +4239,28 @@ async def add_cart_item(data: Dict[str, Any] = Body(...)):
             "productId": product.get("id"),
             "variantId": variant.get("id") if variant else None,
             "title": product.get("title"),
-            "variantTitle": variant.get("title") if variant else None,
+            "variantTitle": display_var_title,
             "price": price,
+            "originalPrice": base_price,
             "image": image,
             "quantity": quantity,
             "total": price * quantity,
+            "purchaseType": "SUBSCRIPTION" if is_subscription else "ONE_TIME",
+            "isSubscription": is_subscription,
+            "cadenceDays": cadence_days if is_subscription else None,
+            "subscriptionDiscountPct": 15 if is_subscription else 0,
+            "product": {
+                "id": product.get("id"),
+                "slug": product.get("slug"),
+                "title": product.get("title"),
+                "images": [{"url": image}],
+            },
+            "variant": {
+                "id": variant.get("id") if variant else None,
+                "title": display_var_title,
+                "price": price,
+                "image": image,
+            },
         }
         items.append(new_item)
 
@@ -2617,7 +4280,7 @@ async def add_cart_item(data: Dict[str, Any] = Body(...)):
 @app.patch("/api/cart/items/{item_id}")
 async def update_cart_item(item_id: str, data: Dict[str, Any] = Body(...)):
     guest_token = data.get("guestToken", "gt_guest")
-    quantity = int(data.get("quantity", 1))
+    quantity = min(99, int(data.get("quantity", 1)))
 
     cart = await carts_col.find_one({"guestToken": guest_token})
     if not cart:
@@ -2808,7 +4471,6 @@ DEFAULT_FAQS = [
 ]
 
 @app.get("/api/faqs")
-@app.get("/api/admin/faqs")
 async def get_faqs():
     cursor = faqs_col.find({}).sort("order", 1)
     faqs = await cursor.to_list(length=100)
@@ -2820,8 +4482,13 @@ async def get_faqs():
     return {"success": True, "faqs": clean_mongo_docs(faqs), "total": len(faqs)}
 
 
+@app.get("/api/admin/faqs")
+async def get_admin_faqs(admin: Dict[str, Any] = Depends(require_admin_user)):
+    return await get_faqs()
+
+
 @app.post("/api/admin/faqs")
-async def create_faq(payload: Dict[str, Any] = Body(...)):
+async def create_faq(payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     new_id = f"faq-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
     doc = {
@@ -2841,7 +4508,7 @@ async def create_faq(payload: Dict[str, Any] = Body(...)):
 
 
 @app.put("/api/admin/faqs/{faq_id}")
-async def update_faq(faq_id: str, payload: Dict[str, Any] = Body(...)):
+async def update_faq(faq_id: str, payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     now = datetime.now(timezone.utc).isoformat()
     updates = {}
     if "question" in payload:
@@ -2862,7 +4529,7 @@ async def update_faq(faq_id: str, payload: Dict[str, Any] = Body(...)):
 
 
 @app.delete("/api/admin/faqs/{faq_id}")
-async def delete_faq(faq_id: str):
+async def delete_faq(faq_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     res = await faqs_col.delete_one({"$or": [{"id": faq_id}, {"_id": faq_id}]})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="FAQ not found")
@@ -2881,6 +4548,8 @@ DEFAULT_REVIEWS = [
         "title": "Unmatched temple sanctity in daily Sandhya Aarti",
         "content": "For 35 years I have performed Ganga Aarti and temple puja. Modern agarbatti had become chemical perfume. VedaPavitra's Mysore Sandalwood is authentic Gandhashastra formulation. The aroma stays for 8 hours without stinging the eyes.",
         "productName": "Royal Mysore Sandalwood Bambooless Incense",
+        "imageUrl": "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=900&q=80",
+        "avatar": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=300&q=80",
         "verifiedBuyer": True,
         "createdAt": "2026-09-15T10:00:00Z",
     },
@@ -2892,6 +4561,8 @@ DEFAULT_REVIEWS = [
         "title": "Finally, zero headache or throat irritation!",
         "content": "Being asthmatic, I had completely stopped burning agarbatti at home. A friend gifted me VedaPavitra Cow Ghee Havan Cups. It smells purely of pure ghee, camphor, and natural herbs. My entire home feels sanctified and peaceful.",
         "productName": "Panchagavya Organic Cow Ghee Havan Cups",
+        "imageUrl": "https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&w=900&q=80",
+        "avatar": "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=300&q=80",
         "verifiedBuyer": True,
         "createdAt": "2026-09-20T14:30:00Z",
     },
@@ -2903,14 +4574,15 @@ DEFAULT_REVIEWS = [
         "title": "Essential for morning meditation and Brahmamuhurta",
         "content": "The Kesar Chandan sticks burn so slowly and cleanly. The ash stays intact in the brass holder and doesn't scatter. Knowing that each purchase supports indigenous cow shelters makes it doubly blessed.",
         "productName": "Kashmiri Kesar Chandan Bambooless Incense",
+        "imageUrl": "https://images.unsplash.com/photo-1609840114035-3c981b782dfe?auto=format&fit=crop&w=900&q=80",
+        "avatar": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80",
         "verifiedBuyer": True,
         "createdAt": "2026-09-28T08:15:00Z",
     },
 ]
 
-@app.get("/api/reviews")
 @app.get("/api/admin/reviews")
-async def get_reviews(limit: int = 50):
+async def get_admin_reviews(limit: int = 50, admin: Dict[str, Any] = Depends(require_admin_user)):
     cursor = reviews_col.find({}).sort("createdAt", -1).limit(limit)
     reviews = await cursor.to_list(length=limit)
     if not reviews:
@@ -2921,7 +4593,7 @@ async def get_reviews(limit: int = 50):
 
 
 @app.post("/api/admin/reviews")
-async def create_review(payload: Dict[str, Any] = Body(...)):
+async def create_admin_review(payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     new_id = f"rev-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
     doc = {
@@ -2932,6 +4604,8 @@ async def create_review(payload: Dict[str, Any] = Body(...)):
         "title": (payload.get("title") or "").strip(),
         "content": (payload.get("content") or "").strip(),
         "productName": (payload.get("productName") or "VedaPavitra Incense").strip(),
+        "imageUrl": (payload.get("imageUrl") or "").strip(),
+        "avatar": (payload.get("avatar") or "").strip(),
         "verifiedBuyer": bool(payload.get("verifiedBuyer", True)),
         "createdAt": now,
         "updatedAt": now,
@@ -2944,7 +4618,7 @@ async def create_review(payload: Dict[str, Any] = Body(...)):
 
 
 @app.put("/api/admin/reviews/{rev_id}")
-async def update_review(rev_id: str, payload: Dict[str, Any] = Body(...)):
+async def update_review(rev_id: str, payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
     now = datetime.now(timezone.utc).isoformat()
     updates = {}
     if "author" in payload:
@@ -2959,6 +4633,10 @@ async def update_review(rev_id: str, payload: Dict[str, Any] = Body(...)):
         updates["content"] = payload["content"].strip()
     if "productName" in payload:
         updates["productName"] = payload["productName"].strip()
+    if "imageUrl" in payload:
+        updates["imageUrl"] = (payload["imageUrl"] or "").strip()
+    if "avatar" in payload:
+        updates["avatar"] = (payload["avatar"] or "").strip()
     if "verifiedBuyer" in payload:
         updates["verifiedBuyer"] = bool(payload["verifiedBuyer"])
     updates["updatedAt"] = now
@@ -2971,7 +4649,7 @@ async def update_review(rev_id: str, payload: Dict[str, Any] = Body(...)):
 
 
 @app.delete("/api/admin/reviews/{rev_id}")
-async def delete_review(rev_id: str):
+async def delete_review(rev_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
     res = await reviews_col.delete_one({"$or": [{"id": rev_id}, {"_id": rev_id}]})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Review not found")
@@ -3112,6 +4790,588 @@ async def chat_rag_ask(payload: Dict[str, Any] = Body(...)):
         "topic": best_match["topic"] if best_match else "Vedic Devotional Guidance",
         "recommendedProduct": rec_product,
         "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+# ==============================================================================
+# Product Customer Questions & Answers API (Storefront + Admin Console)
+# ==============================================================================
+async def _resolve_product_and_category(id_or_slug: str) -> tuple[Optional[Dict[str, Any]], str, str]:
+    product = await products_col.find_one({"$or": [{"slug": id_or_slug}, {"id": id_or_slug}]})
+    if not product:
+        return None, "", "General Samagri"
+    cat_id = (product.get("categoryIds") or [product.get("category") or ""])[0] or ""
+    cat_name = cat_id or "Sacred Samagri"
+    for c in DEFAULT_CATEGORIES:
+        if c["id"] == cat_id or c["slug"] == cat_id:
+            cat_name = c["name"]
+            break
+    else:
+        col_doc = await collections_col.find_one({"$or": [{"id": cat_id}, {"slug": cat_id}]})
+        if col_doc:
+            cat_name = col_doc.get("title") or col_doc.get("name") or cat_name
+    return clean_mongo_doc(product), cat_id, cat_name
+
+
+@app.get("/api/products/{id_or_slug}/questions")
+async def get_product_questions(id_or_slug: str):
+    product, cat_id, cat_name = await _resolve_product_and_category(id_or_slug)
+    or_clauses = [{"productId": id_or_slug}, {"productSlug": id_or_slug}]
+    if product:
+        or_clauses = [{"productId": product.get("id")}, {"productSlug": product.get("slug")}]
+    items = await product_questions_col.find({"$or": or_clauses}).sort("createdAt", -1).to_list(length=100)
+    return {
+        "success": True,
+        "questions": clean_mongo_docs(items),
+        "productTitle": product.get("title") if product else id_or_slug,
+        "categoryName": cat_name,
+    }
+
+
+@app.post("/api/products/{id_or_slug}/questions")
+async def submit_product_question(id_or_slug: str, payload: Dict[str, Any] = Body(...)):
+    question_text = (payload.get("question") or "").strip()
+    if not question_text:
+        raise HTTPException(status_code=400, detail="Question text is required")
+
+    author_name = (payload.get("author") or payload.get("authorName") or "Devotee").strip()
+    author_email = (payload.get("email") or "").strip()
+    product, cat_id, cat_name = await _resolve_product_and_category(id_or_slug)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    qid = f"pq-{uuid.uuid4().hex[:8]}"
+
+    doc = {
+        "id": qid,
+        "productId": product.get("id") if product else (payload.get("productId") or id_or_slug),
+        "productSlug": product.get("slug") if product else (payload.get("productSlug") or id_or_slug),
+        "productTitle": product.get("title") if product else (payload.get("productTitle") or "Sacred Product"),
+        "productImage": (product.get("images") or [{}])[0].get("url", "") if product else "",
+        "categoryId": cat_id,
+        "categoryName": cat_name,
+        "author": author_name,
+        "authorName": author_name,
+        "authorEmail": author_email,
+        "question": question_text,
+        "answer": "",
+        "answeredBy": "",
+        "status": "PENDING",
+        "createdAt": now_iso,
+        "answeredAt": None,
+    }
+    await product_questions_col.insert_one(doc)
+    created = await product_questions_col.find_one({"id": qid})
+    return {"success": True, "question": clean_mongo_doc(created)}
+
+
+@app.get("/api/admin/questions")
+async def get_admin_product_questions(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    query = {}
+    if status_filter and status_filter.upper() in ("PENDING", "ANSWERED"):
+        query["status"] = status_filter.upper()
+
+    items = await product_questions_col.find(query).sort("createdAt", -1).to_list(length=200)
+    prods = await products_col.find({}, {"id": 1, "slug": 1, "title": 1, "category": 1, "categoryIds": 1, "images": 1}).to_list(length=250)
+    prod_map = {}
+    for p in prods:
+        if p.get("id"):
+            prod_map[p["id"]] = p
+        if p.get("slug"):
+            prod_map[p["slug"]] = p
+
+    cat_map = {c["id"]: c["name"] for c in DEFAULT_CATEGORIES}
+    cat_map.update({c["slug"]: c["name"] for c in DEFAULT_CATEGORIES})
+    cols = await collections_col.find({}).to_list(length=100)
+    for col in cols:
+        if col.get("id"):
+            cat_map[col["id"]] = col.get("title") or col.get("name") or cat_map.get(col["id"], "")
+        if col.get("slug"):
+            cat_map[col["slug"]] = col.get("title") or col.get("name") or cat_map.get(col["slug"], "")
+
+    enriched = []
+    for item in items:
+        clean_q = clean_mongo_doc(item)
+        p_info = prod_map.get(clean_q.get("productId")) or prod_map.get(clean_q.get("productSlug"))
+        if p_info:
+            cid = (p_info.get("categoryIds") or [p_info.get("category") or ""])[0] or ""
+            clean_q["productTitle"] = p_info.get("title") or clean_q.get("productTitle")
+            clean_q["productSlug"] = p_info.get("slug") or clean_q.get("productSlug")
+            clean_q["productImage"] = clean_q.get("productImage") or (p_info.get("images") or [{}])[0].get("url", "")
+            clean_q["categoryId"] = cid
+            clean_q["categoryName"] = cat_map.get(cid) or clean_q.get("categoryName") or cid or "General Samagri"
+        enriched.append(clean_q)
+
+    return {"success": True, "questions": enriched, "total": len(enriched)}
+
+
+@app.patch("/api/admin/questions/{qid}/answer")
+async def answer_admin_product_question(
+    qid: str,
+    payload: Dict[str, Any] = Body(...),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    answer_text = (payload.get("answer") or "").strip()
+    if not answer_text:
+        raise HTTPException(status_code=400, detail="Answer text cannot be empty")
+    answered_by = (payload.get("answeredBy") or admin.get("name") or "VedaPavitra Seva Team").strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    res = await product_questions_col.update_one(
+        {"$or": [{"id": qid}, {"_id": qid}]},
+        {
+            "$set": {
+                "answer": answer_text,
+                "answeredBy": answered_by,
+                "status": "ANSWERED",
+                "answeredAt": now_iso,
+                "updatedAt": now_iso,
+            }
+        },
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Question not found")
+    updated = await product_questions_col.find_one({"$or": [{"id": qid}, {"_id": qid}]})
+    return {"success": True, "question": clean_mongo_doc(updated)}
+
+
+@app.delete("/api/admin/questions/{qid}")
+async def delete_admin_product_question(
+    qid: str,
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    res = await product_questions_col.delete_one({"$or": [{"id": qid}, {"_id": qid}]})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Question not found")
+    return {"success": True, "message": "Question deleted"}
+
+
+# ==============================================================================
+# Permanent Bundle Offers API (3 for 1099 + 2 Free, 3 for 999) + Secure Cart Add
+# ==============================================================================
+@app.get("/api/permanent-offers")
+async def get_public_permanent_offers():
+    offers = await ensure_permanent_offers_seeded()
+    active_offers = [o for o in offers if o.get("isEnabled") is not False]
+    return {"success": True, "offers": active_offers}
+
+
+@app.get("/api/admin/permanent-offers")
+async def get_admin_permanent_offers(admin: Dict[str, Any] = Depends(require_admin_user)):
+    offers = await ensure_permanent_offers_seeded()
+    return {"success": True, "offers": offers}
+
+
+@app.put("/api/admin/permanent-offers/{offer_id}")
+async def update_admin_permanent_offer(
+    offer_id: str,
+    payload: Dict[str, Any] = Body(...),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    await ensure_permanent_offers_seeded()
+    existing = await permanent_offers_col.find_one({"id": offer_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Permanent offer not found")
+
+    bundle_price = max(1, round(float(payload.get("bundlePrice", existing.get("bundlePrice", 999)))))
+    required_count = max(1, min(10, int(payload.get("requiredCount", existing.get("requiredCount", 3)))))
+    allow_free = bool(payload.get("allowFreeGifts", existing.get("allowFreeGifts", False)))
+
+    cleaned_free_items = []
+    if allow_free:
+        raw_free = payload.get("freeItems") if "freeItems" in payload else existing.get("freeItems", [])
+        for idx, fg in enumerate((raw_free or [])[:2]):
+            if not isinstance(fg, dict):
+                continue
+            gift_img = (fg.get("imageUrl") or fg.get("image") or "https://images.unsplash.com/photo-1615397349754-cfa2066a298e?auto=format&fit=crop&w=400&q=80").strip()
+            cleaned_free_items.append({
+                "id": fg.get("id") or f"free-gift-{idx + 1}",
+                "title": (fg.get("title") or f"Complimentary Gift #{idx + 1}").strip(),
+                "subtitle": (fg.get("subtitle") or "Free").strip(),
+                "imageUrl": gift_img,
+                "image": gift_img,
+                "productId": (fg.get("productId") or "").strip(),
+                "variantId": (fg.get("variantId") or "").strip(),
+            })
+
+    bar_label_val = (payload.get("barLabel") or payload.get("barText") or existing.get("barLabel") or existing.get("barText") or "").strip()
+    bar_sub_val = (payload.get("barSublabel") or payload.get("barSubtext") or existing.get("barSublabel") or existing.get("barSubtext") or "").strip()
+    subtitle_val = (payload.get("subtitle") or payload.get("modalSubheading") or existing.get("subtitle") or existing.get("modalSubheading") or "").strip()
+    heading_val = (payload.get("title") or payload.get("modalHeading") or existing.get("title") or existing.get("modalHeading") or "").strip()
+
+    updates = {
+        "title": heading_val,
+        "subtitle": subtitle_val,
+        "barLabel": bar_label_val,
+        "barText": bar_label_val,
+        "barSublabel": bar_sub_val,
+        "barSubtext": bar_sub_val,
+        "ctaText": (payload.get("ctaText") or existing.get("ctaText") or "Choose my 3").strip(),
+        "modalHeading": heading_val or "Pick any 3 products",
+        "modalSubheading": subtitle_val,
+        "requiredCount": required_count,
+        "bundlePrice": bundle_price,
+        "allowFreeGifts": allow_free,
+        "isEnabled": bool(payload.get("isEnabled", existing.get("isEnabled", True))),
+        "freeItems": cleaned_free_items,
+        "eligibleCategoryIds": [str(x) for x in (payload.get("eligibleCategoryIds") or existing.get("eligibleCategoryIds") or [])],
+        "eligibleProductIds": [str(x) for x in (payload.get("eligibleProductIds") or existing.get("eligibleProductIds") or [])],
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    await permanent_offers_col.update_one({"id": offer_id}, {"$set": updates})
+    saved = await permanent_offers_col.find_one({"id": offer_id})
+    return {"success": True, "offer": _normalize_permanent_offer(clean_mongo_doc(saved))}
+
+
+@app.patch("/api/admin/permanent-offers/{offer_id}/toggle")
+async def toggle_admin_permanent_offer(
+    offer_id: str,
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    await ensure_permanent_offers_seeded()
+    existing = await permanent_offers_col.find_one({"id": offer_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Permanent offer not found")
+    next_state = not bool(existing.get("isEnabled", True))
+    await permanent_offers_col.update_one(
+        {"id": offer_id},
+        {"$set": {"isEnabled": next_state, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+    )
+    updated = await permanent_offers_col.find_one({"id": offer_id})
+    return {"success": True, "offer": clean_mongo_doc(updated)}
+
+
+@app.post("/api/cart/permanent-offer")
+async def add_permanent_offer_to_cart(payload: Dict[str, Any] = Body(...)):
+    """Server-authoritative fixed-price bundle builder checkout entry (prevents client price tampering)."""
+    await ensure_permanent_offers_seeded()
+    guest_token = payload.get("guestToken") or "gt_guest"
+    offer_id = (payload.get("offerId") or "").strip()
+    selected_items = payload.get("items") or []
+
+    offer = await permanent_offers_col.find_one({"id": offer_id})
+    if not offer:
+        raise HTTPException(status_code=404, detail="Offer not found")
+    if not offer.get("isEnabled", True):
+        raise HTTPException(status_code=400, detail="This promotional bundle offer is currently disabled")
+
+    required_count = int(offer.get("requiredCount", 3))
+    if len(selected_items) != required_count:
+        raise HTTPException(status_code=400, detail=f"Please select exactly {required_count} items for this offer")
+
+    # Resolve & verify every selected product from MongoDB
+    resolved = []
+    eligible_pids = set(offer.get("eligibleProductIds") or [])
+    eligible_cids = set(offer.get("eligibleCategoryIds") or [])
+
+    for entry in selected_items:
+        pid = entry.get("productId") or entry.get("id")
+        vid = entry.get("variantId")
+        prod_doc = await products_col.find_one({"$or": [{"id": pid}, {"slug": pid}]})
+        if not prod_doc:
+            raise HTTPException(status_code=404, detail=f"Selected product '{pid}' was not found")
+
+        if eligible_pids and prod_doc.get("id") not in eligible_pids:
+            raise HTTPException(status_code=400, detail=f"'{prod_doc.get('title')}' is not eligible for this offer")
+        if eligible_cids:
+            prod_cats = set(prod_doc.get("categoryIds") or [])
+            if prod_doc.get("category"):
+                prod_cats.add(prod_doc["category"])
+            if not prod_cats.intersection(eligible_cids):
+                raise HTTPException(status_code=400, detail=f"'{prod_doc.get('title')}' is not in the eligible categories")
+
+        variants = prod_doc.get("variants") or []
+        chosen_var = next((v for v in variants if v.get("id") == vid), None) or (variants[0] if variants else {})
+        resolved.append((prod_doc, chosen_var))
+
+    # Server-enforced fixed bundle price split evenly across N items so sum == offer.bundlePrice
+    bundle_price = int(round(float(offer.get("bundlePrice", 1099))))
+    base_unit = bundle_price // required_count
+    remainder = bundle_price - (base_unit * required_count)
+    bundle_group_id = f"poff-{offer_id}-{uuid.uuid4().hex[:6]}"
+    offer_label = offer.get("title") or f"Pick Any {required_count} @ ₹{bundle_price}"
+
+    cart = await get_or_create_cart(guest_token)
+    cart_items = cart.get("items", [])
+
+    for idx, (prod_doc, chosen_var) in enumerate(resolved):
+        unit_price = base_unit + (remainder if idx == 0 else 0)
+        img_url = ((prod_doc.get("images") or [{}])[0].get("url")) or "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=600&q=80"
+        var_title = f"{chosen_var.get('title') or 'Standard Pack'} • {offer_label}"
+        cart_items.append({
+            "id": f"bundle-item-{uuid.uuid4().hex[:8]}",
+            "productId": prod_doc.get("id"),
+            "variantId": chosen_var.get("id") or "default",
+            "title": prod_doc.get("title"),
+            "variantTitle": var_title,
+            "price": unit_price,
+            "originalPrice": float(chosen_var.get("price") or unit_price),
+            "image": img_url,
+            "quantity": 1,
+            "total": unit_price,
+            "isBundleItem": True,
+            "bundleId": bundle_group_id,
+            "offerId": offer_id,
+            "bundleName": offer_label,
+            "product": {
+                "id": prod_doc.get("id"),
+                "slug": prod_doc.get("slug"),
+                "title": prod_doc.get("title"),
+                "images": [{"url": img_url}],
+            },
+            "variant": {
+                "id": chosen_var.get("id") or "default",
+                "title": var_title,
+                "price": unit_price,
+                "image": img_url,
+            },
+        })
+
+    # Add server-configured free gifts ONLY when offer.allowFreeGifts is True
+    if offer.get("allowFreeGifts") and offer.get("freeItems"):
+        for fg in offer["freeItems"]:
+            gift_img = fg.get("imageUrl") or fg.get("image") or "https://images.unsplash.com/photo-1615397349754-cfa2066a298e?auto=format&fit=crop&w=400&q=80"
+            gift_title = fg.get("title") or "Complimentary Sacred Gift"
+            gift_var_title = f"{fg.get('subtitle') or 'Free'} • Included in {offer_label}"
+            cart_items.append({
+                "id": f"gift-item-{uuid.uuid4().hex[:8]}",
+                "productId": fg.get("productId") or fg.get("id") or "free-gift",
+                "variantId": fg.get("variantId") or "gift",
+                "title": gift_title,
+                "variantTitle": gift_var_title,
+                "price": 0,
+                "originalPrice": 0,
+                "image": gift_img,
+                "quantity": 1,
+                "total": 0,
+                "isGiftItem": True,
+                "bundleId": bundle_group_id,
+                "offerId": offer_id,
+                "product": {
+                    "id": fg.get("productId") or fg.get("id") or "free-gift",
+                    "title": gift_title,
+                    "images": [{"url": gift_img}],
+                },
+                "variant": {
+                    "id": fg.get("variantId") or "gift",
+                    "title": gift_var_title,
+                    "price": 0,
+                    "image": gift_img,
+                },
+            })
+
+    await carts_col.update_one(
+        {"guestToken": guest_token},
+        {"$set": {"items": cart_items, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+    )
+    updated_cart = await carts_col.find_one({"guestToken": guest_token})
+    clean_cart = clean_mongo_doc(updated_cart)
+    coupon = None
+    if clean_cart.get("couponCode"):
+        coupon = await coupons_col.find_one({"code": clean_cart["couponCode"].upper(), "isActive": True})
+    totals = compute_cart_totals(clean_cart, coupon)
+    return {
+        "success": True,
+        "message": f"Added {offer_label} to your sacred cart!",
+        "data": {"cart": clean_cart, "totals": totals},
+    }
+
+
+# ==============================================================================
+# Next-Gen Smart Commerce APIs: Subscriptions, Ritual Finder Quiz & Stock Alerts
+# ==============================================================================
+@app.get("/api/subscriptions")
+async def get_customer_subscriptions(request: Request):
+    token = request.cookies.get("vedapavitra_session")
+    if not token:
+        auth_header = request.headers.get("Authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Sign in required to view your subscriptions")
+    payload = get_authenticated_user_from_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+
+    subs = await subscriptions_col.find({
+        "$or": [
+            {"userId": payload.get("id")},
+            {"customerEmail": (payload.get("email") or "").lower()},
+        ]
+    }).sort("createdAt", -1).to_list(length=50)
+    return {"success": True, "subscriptions": clean_mongo_docs(subs)}
+
+
+@app.patch("/api/subscriptions/{sub_id}")
+async def update_customer_subscription(sub_id: str, request: Request, payload_body: Dict[str, Any] = Body(...)):
+    token = request.cookies.get("vedapavitra_session")
+    if not token:
+        auth_header = request.headers.get("Authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Sign in required")
+    user_payload = get_authenticated_user_from_token(token)
+    if not user_payload:
+        raise HTTPException(status_code=401, detail="Invalid session")
+
+    sub = await subscriptions_col.find_one({"id": sub_id})
+    if not sub:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+
+    is_admin = user_payload.get("role") in ("ADMIN", "SUPER_ADMIN")
+    is_owner = (
+        (sub.get("userId") and sub.get("userId") == user_payload.get("id"))
+        or (sub.get("customerEmail") and sub.get("customerEmail") == (user_payload.get("email") or "").lower())
+    )
+    if not is_admin and not is_owner:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    updates: Dict[str, Any] = {"updatedAt": datetime.now(timezone.utc).isoformat()}
+    if payload_body.get("status") in ("ACTIVE", "PAUSED", "CANCELLED"):
+        updates["status"] = payload_body["status"]
+    if payload_body.get("cadenceDays") is not None:
+        days_val = int(payload_body["cadenceDays"])
+        if days_val in (15, 30, 60):
+            updates["cadenceDays"] = days_val
+            updates["nextRefillDate"] = (datetime.now(timezone.utc) + timedelta(days=days_val)).isoformat()
+
+    await subscriptions_col.update_one({"id": sub_id}, {"$set": updates})
+    updated = await subscriptions_col.find_one({"id": sub_id})
+    return {"success": True, "subscription": clean_mongo_doc(updated)}
+
+
+@app.get("/api/admin/subscriptions")
+async def get_admin_subscriptions(admin: Dict[str, Any] = Depends(require_admin_user)):
+    subs = await subscriptions_col.find({}).sort("createdAt", -1).to_list(length=100)
+    return {"success": True, "subscriptions": clean_mongo_docs(subs)}
+
+
+@app.post("/api/products/{id_or_slug}/stock-alert")
+async def subscribe_back_in_stock(id_or_slug: str, payload: Dict[str, Any] = Body(...)):
+    product = await products_col.find_one({"$or": [{"slug": id_or_slug}, {"id": id_or_slug}]})
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    email = (payload.get("email") or "").strip().lower()
+    phone = (payload.get("phone") or "").strip()
+    channel = (payload.get("channel") or ("WHATSAPP" if phone and not email else "EMAIL")).upper()
+    variant_id = (payload.get("variantId") or ((product.get("variants") or [{}])[0].get("id")) or "").strip()
+
+    if not email and not phone:
+        raise HTTPException(status_code=400, detail="Please enter your email or WhatsApp phone number")
+
+    existing = await stock_alerts_col.find_one({
+        "productId": product.get("id"),
+        "variantId": variant_id,
+        "status": "WAITING",
+        "$or": [c for c in [{"email": email} if email else None, {"phone": phone} if phone else None] if c],
+    })
+    if existing:
+        return {"success": True, "alreadySubscribed": True, "message": "You are already on the priority restock alert list!", "alert": clean_mongo_doc(existing)}
+
+    variant_title = next(
+        (v.get("title") for v in (product.get("variants") or []) if v.get("id") == variant_id),
+        "Standard Pack",
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    alert_doc = {
+        "id": f"stk-{uuid.uuid4().hex[:8]}",
+        "productId": product.get("id"),
+        "productSlug": product.get("slug"),
+        "productTitle": product.get("title"),
+        "variantId": variant_id,
+        "variantTitle": variant_title,
+        "email": email,
+        "phone": phone,
+        "channel": channel,
+        "status": "WAITING",
+        "createdAt": now_iso,
+    }
+    await stock_alerts_col.insert_one(alert_doc)
+    saved = await stock_alerts_col.find_one({"id": alert_doc["id"]})
+    return {
+        "success": True,
+        "message": f"Restock alert activated! We will notify you as soon as {product.get('title')} ({variant_title}) returns.",
+        "alert": clean_mongo_doc(saved),
+    }
+
+
+@app.get("/api/admin/stock-alerts")
+async def get_admin_stock_alerts(admin: Dict[str, Any] = Depends(require_admin_user)):
+    alerts = await stock_alerts_col.find({}).sort("createdAt", -1).to_list(length=150)
+    return {"success": True, "alerts": clean_mongo_docs(alerts)}
+
+
+@app.post("/api/recommendations/ritual-finder")
+async def recommend_ritual_bundle(payload: Dict[str, Any] = Body(...)):
+    """Interactive 3-step Aroma & Puja Finder scoring engine returning Top 3 personalized packs."""
+    purpose = (payload.get("purpose") or "daily_aarti").lower()
+    smoke = (payload.get("smokeSensitivity") or "ultra_mild").lower()
+    aroma = (payload.get("aromaPreference") or "sandalwood").lower()
+
+    KEYWORD_MAP = {
+        "daily_aarti": ["incense", "agarbatti", "aarti", "daily", "temple", "puja", "stick"],
+        "meditation": ["sandalwood", "chandan", "meditation", "calm", "yoga", "dhyana", "kesar"],
+        "havan": ["havan", "ghee", "cow", "samagri", "dhoop", "cup", "loban", "guggal"],
+        "gifting": ["combo", "gift", "attar", "brass", "hamper", "diya", "box"],
+        "ultra_mild": ["bambooless", "attar", "mild", "asthma", "low smoke", "floral", "gulab", "mogra"],
+        "balanced": ["chandan", "sandalwood", "tulsi", "camphor", "dhoop", "stick"],
+        "rich": ["havan", "loban", "guggal", "oudh", "dhoop", "cup"],
+        "sandalwood": ["sandalwood", "chandan", "mysore", "kesar", "wood"],
+        "floral": ["gulab", "rose", "mogra", "jasmine", "attar", "lotus", "flower"],
+        "resin": ["loban", "guggal", "havan", "dhoop", "oudh", "camphor", "sambrani"],
+        "herbal": ["tulsi", "neem", "cow", "panchagavya", "herbs", "vedic", "camphor"],
+    }
+
+    target_words = (
+        KEYWORD_MAP.get(purpose, [])
+        + KEYWORD_MAP.get(smoke, [])
+        + KEYWORD_MAP.get(aroma, [])
+    )
+
+    all_products = await products_col.find({}).to_list(length=120)
+    scored = []
+    for p in all_products:
+        variants = p.get("variants") or []
+        in_stock_vars = [v for v in variants if int(v.get("stockQuantity") or 0) > 0]
+        if not in_stock_vars and variants:
+            continue
+        blob = " ".join([
+            str(p.get("title", "")),
+            str(p.get("subtitle", "")),
+            str(p.get("description", "")),
+            str(p.get("shortDesc", "")),
+            str(p.get("fragrance", "")),
+            str(p.get("category", "")),
+            " ".join(p.get("tags") or []),
+        ]).lower()
+        score = sum(3 if w in blob else 0 for w in target_words)
+        if p.get("isBestseller"):
+            score += 1
+        scored.append((score, clean_mongo_doc(p)))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    top_products = [pair[1] for pair in scored[:3]]
+    if len(top_products) < 3:
+        seen_ids = {x.get("id") for x in top_products}
+        for _, p_doc in scored:
+            if p_doc.get("id") not in seen_ids:
+                top_products.append(p_doc)
+                seen_ids.add(p_doc.get("id"))
+            if len(top_products) >= 3:
+                break
+
+    offers = await ensure_permanent_offers_seeded()
+    active_offers = [o for o in offers if o.get("isEnabled") is not False]
+
+    return {
+        "success": True,
+        "headline": "Your Sacred 3-Pack Ritual Match",
+        "rationale": f"Curated for {purpose.replace('_', ' ')} with {smoke.replace('_', ' ')} smoke & {aroma} notes.",
+        "products": top_products,
+        "availableOffers": active_offers,
     }
 
 

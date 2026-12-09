@@ -13,11 +13,13 @@ import {
   VolumeX, 
   Share2, 
   Edit2, 
-  Mic, 
-  MicOff, 
-  ArrowRight 
+  Mic,
+  MicOff,
+  ArrowRight,
+  Sparkles,
 } from 'lucide-react';
 import Link from '@/components/common/Link';
+import RitualFinderModal from '@/components/storefront/RitualFinderModal';
 
 const INITIAL_MESSAGES = [
   {
@@ -39,6 +41,7 @@ const QUICK_QUESTIONS = [
 
 export default function DevotionalRAGChatbot() {
   const [isOpen, setIsOpen] = useState(false);
+  const [isQuizOpen, setIsQuizOpen] = useState(false);
   const [messages, setMessages] = useState(INITIAL_MESSAGES);
   const [inputQuery, setInputQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -591,6 +594,33 @@ export default function DevotionalRAGChatbot() {
             </div>
           )}
 
+          {/* Quick Action Strip: Personalized Ritual Finder Quiz */}
+          <div style={{ padding: '8px 14px', backgroundColor: '#FAF3E7', borderBottom: '1px solid #EAE0D0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+            <span style={{ fontSize: '0.73rem', fontWeight: 600, color: '#5C4634' }}>Unsure which pack to pick?</span>
+            <button
+              type="button"
+              onClick={() => {
+                setIsOpen(false);
+                setIsQuizOpen(true);
+              }}
+              style={{
+                padding: '4px 10px',
+                borderRadius: '999px',
+                border: '1px solid #C8822A',
+                backgroundColor: '#FFFDF9',
+                color: '#9D6616',
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              <Sparkles size={12} /> 3-Step Ritual Quiz
+            </button>
+          </div>
+
           {/* Messages Body */}
           <div
             style={{
@@ -990,6 +1020,8 @@ export default function DevotionalRAGChatbot() {
           </>
         )}
       </button>
+
+      <RitualFinderModal isOpen={isQuizOpen} onClose={() => setIsQuizOpen(false)} />
     </div>
   );
 }

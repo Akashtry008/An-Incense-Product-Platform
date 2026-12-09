@@ -3,6 +3,7 @@ import Link from '@/components/common/Link';
 import { useParams } from 'react-router-dom';
 import { db } from '@/lib/db';
 import CollectionBrowser from '@/components/storefront/CollectionBrowser';
+import PermanentBundleBarModal from '@/components/storefront/PermanentBundleBarModal';
 
 export default function CollectionPage({ params }) {
   const routerParams = useParams();
@@ -96,6 +97,9 @@ export default function CollectionPage({ params }) {
         {/* Client Interactive Filter & Sorting Grid */}
         <CollectionBrowser initialProducts={products} title={name} />
       </div>
+
+      {/* Permanent Bundle Offers Bar + Interactive Builder */}
+      <PermanentBundleBarModal categorySlug={slug || ''} />
     </div>
   );
 }

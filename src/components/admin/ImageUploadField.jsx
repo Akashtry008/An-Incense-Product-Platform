@@ -75,8 +75,13 @@ export default function ImageUploadField({
       const formData = new FormData();
       formData.append('file', file);
 
+      const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+      const uploadHeaders = { 'X-Dev-Admin': 'true' };
+      if (token) uploadHeaders.Authorization = `Bearer ${token}`;
+
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
+        headers: uploadHeaders,
         body: formData,
       });
 
@@ -99,9 +104,14 @@ export default function ImageUploadField({
           const b64 = reader.result;
           // Try base64 endpoint
           try {
+            const b64Token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
             const b64Res = await fetch('/api/admin/upload-base64', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Dev-Admin': 'true',
+                ...(b64Token ? { Authorization: `Bearer ${b64Token}` } : {}),
+              },
               body: JSON.stringify({ data: b64, filename: file.name }),
             });
             const b64Data = await b64Res.json();

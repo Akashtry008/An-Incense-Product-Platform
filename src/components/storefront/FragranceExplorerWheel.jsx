@@ -193,33 +193,27 @@ export default function FragranceExplorerWheel() {
         </div>
 
         {/* 4 Mood Selector Dials */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-            gap: '16px',
-            marginBottom: '40px',
-          }}
-        >
+        <div className="storefront-mood-grid">
           {FRAGRANCE_MOODS.map((mood) => {
             const isSelected = mood.id === activeMoodId;
             return (
               <button
                 key={mood.id}
+                className="storefront-mood-card"
                 onClick={() => setActiveMoodId(mood.id)}
                 style={{
                   padding: '20px 18px',
-                  borderRadius: '16px',
-                  border: isSelected ? `2.5px solid ${mood.color}` : '1.5px solid #EAE3D6',
-                  backgroundColor: isSelected ? '#1C1917' : '#FFF',
-                  color: isSelected ? '#FFF' : '#1C1917',
+                  borderRadius: '14px',
+                  border: isSelected ? `1.5px solid ${mood.color}` : '1px solid #EAE0D0',
+                  backgroundColor: isSelected ? '#1E1915' : '#FFFDF9',
+                  color: isSelected ? '#FFF' : '#1E1915',
                   textAlign: 'left',
                   cursor: 'pointer',
                   position: 'relative',
                   overflow: 'hidden',
-                  transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
-                  boxShadow: isSelected ? `0 8px 24px ${mood.glowColor}` : '0 2px 8px rgba(0,0,0,0.02)',
-                  transform: isSelected ? 'translateY(-4px)' : 'translateY(0)',
+                  transition: 'all 0.22s ease',
+                  boxShadow: isSelected ? '0 8px 20px rgba(30, 25, 21, 0.14)' : '0 1px 3px rgba(30, 25, 21, 0.03)',
+                  transform: isSelected ? 'translateY(-2px)' : 'translateY(0)',
                 }}
               >
                 {/* Active indicator bar */}
@@ -239,11 +233,11 @@ export default function FragranceExplorerWheel() {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
                   <span
                     style={{
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      color: isSelected ? '#FCD34D' : mood.color,
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      color: isSelected ? '#E0B46E' : mood.color,
                       textTransform: 'uppercase',
-                      letterSpacing: '0.06em',
+                      letterSpacing: '0.08em',
                     }}
                   >
                     {mood.moodTag}
@@ -337,7 +331,7 @@ export default function FragranceExplorerWheel() {
             </div>
 
             {/* Burning Characteristics Specs */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 100px), 1fr))', gap: '12px' }}>
+            <div className="storefront-specs-grid">
               <div style={{ backgroundColor: '#FFF', border: '1px solid #EAE3D6', padding: '10px 12px', borderRadius: '8px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.72rem', color: '#78716C', marginBottom: '4px' }}>
                   <Clock size={13} color={activeMood.color} /> Burn Duration
@@ -371,8 +365,8 @@ export default function FragranceExplorerWheel() {
               justifyContent: 'center',
             }}
           >
-            <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase', marginBottom: '12px' }}>
-              ✦ Matched Sacred Offering
+            <div style={{ fontSize: '0.72rem', fontWeight: 600, color: '#C5892F', textTransform: 'uppercase', letterSpacing: '0.12em', marginBottom: '12px' }}>
+              Matched Sacred Offering
             </div>
 
             <div

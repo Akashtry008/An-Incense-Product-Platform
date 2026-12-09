@@ -17,6 +17,7 @@ import {
 import { useToast } from '@/context/ToastContext';
 import ImageUploadField from '@/components/admin/ImageUploadField';
 import VideoUploadField from '@/components/admin/VideoUploadField';
+import BannerSizeControls from '@/components/admin/BannerSizeControls';
 import { db } from '@/lib/db';
 import { getAdminAuthHeaders } from '@/lib/utils';
 
@@ -76,9 +77,15 @@ export default function AdminBannersPage() {
 
       if (bannersRes.ok) {
         const data = await bannersRes.json();
-        const slidesData = data.slides || data.banners?.slides || [];
+        const slidesData = (data.slides || data.banners?.slides || []).map((s) => ({
+          ...s,
+          imageUrl: s.imageUrl || s.desktopImage || s.image || '',
+        }));
         const promoData = data.promoBanner || data.banners?.promoBanner || null;
-        const seasonalData = data.seasonalBanners || data.banners?.seasonalBanners || [];
+        const seasonalData = (data.seasonalBanners || data.banners?.seasonalBanners || []).map((sb) => ({
+          ...sb,
+          imageUrl: sb.imageUrl || sb.image || '',
+        }));
         setSlides(slidesData);
         setSeasonalBanners(seasonalData);
         if (data.diyaShowcase) {
@@ -179,6 +186,15 @@ export default function AdminBannersPage() {
   const handleSlideChange = (index, field, value) => {
     const updated = [...slides];
     updated[index] = { ...updated[index], [field]: value };
+    if (field === 'imageUrl') {
+      updated[index].desktopImage = value;
+    }
+    setSlides(updated);
+  };
+
+  const handleSlideBatchChange = (index, patch) => {
+    const updated = [...slides];
+    updated[index] = { ...updated[index], ...patch };
     setSlides(updated);
   };
 
@@ -224,6 +240,12 @@ export default function AdminBannersPage() {
   const handleSeasonalChange = (index, field, value) => {
     const updated = [...seasonalBanners];
     updated[index] = { ...updated[index], [field]: value };
+    setSeasonalBanners(updated);
+  };
+
+  const handleSeasonalBatchChange = (index, patch) => {
+    const updated = [...seasonalBanners];
+    updated[index] = { ...updated[index], ...patch };
     setSeasonalBanners(updated);
   };
 
@@ -391,6 +413,16 @@ export default function AdminBannersPage() {
     }
   };
 
+  const handleHamperBatchChange = (patch) => {
+    const updated = [...hampers];
+    if (!updated[activeHamperIndex]) return;
+    updated[activeHamperIndex] = { ...updated[activeHamperIndex], ...patch };
+    setHampers(updated);
+    if (activeHamperIndex === 0) {
+      setPromoBanner(updated[0]);
+    }
+  };
+
   const handleHamperFeatureChange = (fIndex, value) => {
     const updated = [...hampers];
     if (!updated[activeHamperIndex]) return;
@@ -422,6 +454,12 @@ export default function AdminBannersPage() {
   const handleSaveAll = async () => {
     setIsSaving(true);
     try {
+      const payloadSlides = slides.map((s) => ({
+        ...s,
+        imageUrl: s.imageUrl || s.desktopImage || s.image || '',
+        desktopImage: s.imageUrl || s.desktopImage || s.image || '',
+      }));
+
       const payloadHampers = (hampers && hampers.length > 0)
         ? hampers.map((h, idx) => ({
             ...h,
@@ -440,7 +478,7 @@ export default function AdminBannersPage() {
           method: 'POST',
           headers: getAdminAuthHeaders(),
           body: JSON.stringify({
-            slides,
+            slides: payloadSlides,
             promoBanner: payloadPromo,
             hampers: payloadHampers,
             seasonalBanners,
@@ -522,8 +560,8 @@ export default function AdminBannersPage() {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
           <span style={{ fontSize: '1.35rem' }}>📐</span>
-          <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: '#9B3828' }}>
-            Storefront Media Fixed Resolution & Upload Guide
+            <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: '#9B3828' }}>
+            Storefront Banner &amp; Poster Resolution Guide
           </h3>
           <span
             style={{
@@ -537,7 +575,7 @@ export default function AdminBannersPage() {
               letterSpacing: '0.05em',
             }}
           >
-            Fixed Sizes Specified
+            Customizable Sizes
           </span>
         </div>
         <p style={{ margin: '0 0 18px', fontSize: '0.875rem', color: '#6B635B', lineHeight: 1.5 }}>
@@ -901,15 +939,23 @@ export default function AdminBannersPage() {
                     />
                   )}
 
-                  {/* Direct Image Upload Field with Fixed Size */}
+                  {/* Custom Banner Size & Layout Controls */}
+                  <BannerSizeControls
+                    variant="hero"
+                    value={slide}
+                    onChange={(field, val) => handleSlideChange(idx, field, val)}
+                    onBatchChange={(patch) => handleSlideBatchChange(idx, patch)}
+                  />
+
+                  {/* Direct Image Upload Field with Admin-Configurable Size */}
                   <ImageUploadField
                     label={slide.mediaType === 'video' ? "Poster Fallback Image (Shown while video loads)" : "Hero Slide Background Image"}
-                    recommendedWidth={1920}
-                    recommendedHeight={800}
-                    aspectRatioText="16:9 / 12:5 Widescreen"
+                    recommendedWidth={Number(slide.targetWidth) || 1920}
+                    recommendedHeight={Number(slide.targetHeight) || 800}
+                    aspectRatioText={`${Number(slide.targetWidth) || 1920} × ${Number(slide.targetHeight) || 800}`}
                     value={slide.imageUrl || ''}
                     onChange={(url) => handleSlideChange(idx, 'imageUrl', url)}
-                    helperText="Upload 1920 × 800 px image directly from your computer. Mobile focal area is centered."
+                    helperText={`Target ${Number(slide.targetWidth) || 1920} × ${Number(slide.targetHeight) || 800} px. Renders at ${slide.desktopHeight || 520}px (desktop) / ${slide.mobileHeight || 360}px (mobile).`}
                     required
                   />
                 </div>
@@ -920,12 +966,14 @@ export default function AdminBannersPage() {
                     <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#78716C', textTransform: 'uppercase' }}>
                       Live Banner Preview
                     </span>
-                    <span style={{ fontSize: '0.7rem', color: '#78716C' }}>Ratio 16:9</span>
+                    <span style={{ fontSize: '0.7rem', color: '#C8822A', fontWeight: 600 }}>
+                      {slide.desktopHeight || 520}px H • {slide.containerMode === 'boxed' ? `Boxed ${slide.maxWidth || 1240}px` : 'Full Width'}
+                    </span>
                   </div>
                   <div
                     style={{
-                      height: '240px',
-                      borderRadius: '12px',
+                      height: `${Math.max(170, Math.min(340, Math.round((Number(slide.desktopHeight) || 520) * 0.44)))}px`,
+                      borderRadius: `${slide.containerMode === 'boxed' ? (slide.borderRadius || 16) : (slide.borderRadius ?? 12)}px`,
                       overflow: 'hidden',
                       position: 'relative',
                       backgroundColor: '#1C1917',
@@ -935,7 +983,12 @@ export default function AdminBannersPage() {
                       <img
                         src={slide.imageUrl}
                         alt=""
-                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          objectFit: slide.objectFit === 'contain' ? 'contain' : 'cover',
+                          objectPosition: slide.objectPosition || 'center',
+                        }}
                       />
                     )}
                     <div
@@ -1354,15 +1407,23 @@ export default function AdminBannersPage() {
                   />
                 )}
 
+                {/* Custom Poster Size & Aspect Controls */}
+                <BannerSizeControls
+                  variant="poster"
+                  value={currHamper}
+                  onChange={(field, val) => handleHamperChange(field, val)}
+                  onBatchChange={(patch) => handleHamperBatchChange(patch)}
+                />
+
                 {/* Direct Hamper Image Upload Field */}
                 <ImageUploadField
                   label={currHamper.mediaType === 'video' ? `Hamper #${activeHamperIndex + 1} Poster / Fallback Image` : `Hamper #${activeHamperIndex + 1} Box Poster Image`}
-                  recommendedWidth={1000}
-                  recommendedHeight={1000}
-                  aspectRatioText="1:1 Perfect Square"
+                  recommendedWidth={Number(currHamper.targetWidth) || 1000}
+                  recommendedHeight={Number(currHamper.targetHeight) || 1000}
+                  aspectRatioText={`${currHamper.aspectRatio && currHamper.aspectRatio !== 'auto' ? currHamper.aspectRatio : 'Custom'} (${Number(currHamper.targetWidth) || 1000}×${Number(currHamper.targetHeight) || 1000})`}
                   value={currHamper.imageUrl || currHamper.image || ''}
                   onChange={(url) => handleHamperChange('imageUrl', url)}
-                  helperText="Upload 1000 × 1000 px photo of festive hamper box with ~10% edge padding."
+                  helperText={`Target ${Number(currHamper.targetWidth) || 1000} × ${Number(currHamper.targetHeight) || 1000} px. Card width ${currHamper.posterMaxWidth || 1080}px, media height ${currHamper.mediaHeight || 280}px.`}
                   required
                 />
               </div>
@@ -1373,14 +1434,16 @@ export default function AdminBannersPage() {
                   <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#78716C', textTransform: 'uppercase' }}>
                     Hamper #{activeHamperIndex + 1} Live Preview
                   </span>
-                  <span style={{ fontSize: '0.7rem', color: '#B45309', fontWeight: 600 }}>1:1 Square</span>
+                  <span style={{ fontSize: '0.7rem', color: '#B45309', fontWeight: 600 }}>
+                    {currHamper.aspectRatio && currHamper.aspectRatio !== 'auto' ? currHamper.aspectRatio : '1:1'} • {currHamper.posterMaxWidth || 1080}px
+                  </span>
                 </div>
                 <div
                   style={{
                     width: '100%',
-                    aspectRatio: '1 / 1',
-                    maxHeight: '340px',
-                    borderRadius: '12px',
+                    aspectRatio: currHamper.aspectRatio && currHamper.aspectRatio !== 'auto' ? currHamper.aspectRatio : '1 / 1',
+                    maxHeight: `${Math.max(220, Math.min(440, Number(currHamper.mediaHeight) || 340))}px`,
+                    borderRadius: `${currHamper.borderRadius ?? 12}px`,
                     overflow: 'hidden',
                     border: '1.5px solid #EAE3D6',
                     backgroundColor: '#141210',
@@ -1394,7 +1457,12 @@ export default function AdminBannersPage() {
                     <img
                       src={currHamper.imageUrl || currHamper.image}
                       alt="Hamper preview"
-                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: currHamper.objectFit === 'contain' ? 'contain' : 'cover',
+                        objectPosition: currHamper.objectPosition || 'center',
+                      }}
                     />
                   ) : (
                     <span style={{ color: '#78716C', fontSize: '0.8rem' }}>No Hamper Image Uploaded</span>
@@ -1668,15 +1736,23 @@ export default function AdminBannersPage() {
                       />
                     )}
 
+                    {/* Custom Strip Banner Size Controls */}
+                    <BannerSizeControls
+                      variant="strip"
+                      value={sb}
+                      onChange={(field, val) => handleSeasonalChange(idx, field, val)}
+                      onBatchChange={(patch) => handleSeasonalBatchChange(idx, patch)}
+                    />
+
                     {/* Direct Seasonal Image Upload Field */}
                     <ImageUploadField
                       label={sb.mediaType === 'video' ? "Poster / Fallback Panoramic Photo" : "Seasonal Panoramic Strip Photo"}
-                      recommendedWidth={1920}
-                      recommendedHeight={450}
-                      aspectRatioText="4.2:1 Panoramic Strip"
+                      recommendedWidth={Number(sb.targetWidth) || 1920}
+                      recommendedHeight={Number(sb.targetHeight) || 450}
+                      aspectRatioText={`${Number(sb.targetWidth) || 1920} × ${Number(sb.targetHeight) || 450}`}
                       value={sb.imageUrl || ''}
                       onChange={(url) => handleSeasonalChange(idx, 'imageUrl', url)}
-                      helperText="Upload 1920 × 450 px panoramic strip directly from device."
+                      helperText={`Target ${Number(sb.targetWidth) || 1920} × ${Number(sb.targetHeight) || 450} px. Renders at ${sb.stripHeight || 320}px height.`}
                       required
                     />
                   </div>
@@ -1687,13 +1763,15 @@ export default function AdminBannersPage() {
                       <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#78716C', textTransform: 'uppercase' }}>
                         Live Strip Preview
                       </span>
-                      <span style={{ fontSize: '0.7rem', color: '#78716C' }}>1920 × 450 px</span>
+                      <span style={{ fontSize: '0.7rem', color: '#C8822A', fontWeight: 600 }}>
+                        {sb.stripHeight || 320}px H • {sb.containerMode === 'full' ? 'Full Bleed' : `${sb.maxWidth || 1320}px`}
+                      </span>
                     </div>
 
                     <div
                       style={{
-                        height: '180px',
-                        borderRadius: '12px',
+                        height: `${Math.max(140, Math.min(280, Math.round((Number(sb.stripHeight) || 320) * 0.56)))}px`,
+                        borderRadius: `${sb.borderRadius ?? 12}px`,
                         overflow: 'hidden',
                         position: 'relative',
                         backgroundColor: '#1C1917',
@@ -1704,7 +1782,12 @@ export default function AdminBannersPage() {
                         <img
                           src={sb.imageUrl}
                           alt=""
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            objectFit: sb.objectFit === 'contain' ? 'contain' : 'cover',
+                            objectPosition: sb.objectPosition || 'center',
+                          }}
                         />
                       )}
                       <div

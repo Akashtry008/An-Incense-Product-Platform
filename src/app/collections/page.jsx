@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import Link from '@/components/common/Link';
 import { db } from '@/lib/db';
+import { computeBalancedGridSpans } from '@/lib/gridUtils';
 import { ArrowRight } from 'lucide-react';
+import PermanentBundleBarModal from '@/components/storefront/PermanentBundleBarModal';
 
 export const metadata = {
   title: 'All Sacred Collections | VedaPavitra',
@@ -13,16 +15,29 @@ export default function CollectionsIndexPage() {
   const [collections, setCollections] = useState(() => db.getCollections() || []);
 
   useEffect(() => {
-    fetch('/api/collections')
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.collections) {
-          setCollections(data.collections);
-          setCategories(data.collections);
-        }
-      })
-      .catch((e) => console.log('Error fetching live collections:', e));
+    Promise.all([
+      fetch('/api/categories').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch('/api/collections').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([catData, colData]) => {
+      if (catData?.categories?.length > 0) {
+        setCategories(catData.categories);
+      }
+      if (colData?.collections?.length > 0) {
+        setCollections(colData.collections);
+      }
+    });
   }, []);
+
+  const categorySpans = computeBalancedGridSpans(categories.length, {
+    desktopMax: 3,
+    tabletMax: 2,
+    mobileMax: 2,
+  });
+  const collectionSpans = computeBalancedGridSpans(collections.length, {
+    desktopMax: 3,
+    tabletMax: 2,
+    mobileMax: 2,
+  });
 
   return (
     <div style={{ padding: '48px 0 80px' }}>
@@ -45,17 +60,17 @@ export default function CollectionsIndexPage() {
         <h2 style={{ fontFamily: 'Georgia, serif', fontSize: '1.5rem', marginBottom: '24px' }}>
           Browse By Product Category
         </h2>
-        <div className="grid-3" style={{ marginBottom: '64px' }}>
-          {categories.map((cat) => (
+        <div className="storefront-category-grid" style={{ marginBottom: '64px' }}>
+          {categories.map((cat, idx) => (
             <Link
               key={cat.id}
               href={`/collections/${cat.slug}`}
-              className="category-card"
-              style={{ aspectRatio: '16 / 10' }}
+              className="category-card balanced-grid-item collections-balanced-card"
+              style={categorySpans[idx]}
             >
-              <img src={cat.imageUrl} alt={cat.name} loading="lazy" />
+              <img src={cat.imageUrl || 'https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&w=800&q=80'} alt={cat.name || cat.title} loading="lazy" />
               <div className="category-card-overlay">
-                <h3>{cat.name}</h3>
+                <h3>{cat.name || cat.title}</h3>
                 <p style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                   View Products <ArrowRight size={14} />
                 </p>
@@ -68,12 +83,14 @@ export default function CollectionsIndexPage() {
         <h2 style={{ fontFamily: 'Georgia, serif', fontSize: '1.5rem', marginBottom: '24px' }}>
           Featured Curations
         </h2>
-        <div className="grid-3">
-          {collections.map((col) => (
+        <div className="storefront-category-grid">
+          {collections.map((col, idx) => (
             <Link
               key={col.id}
               href={`/collections/${col.slug}`}
+              className="balanced-grid-item"
               style={{
+                ...collectionSpans[idx],
                 backgroundColor: '#FFF',
                 border: '1px solid #EAE3D6',
                 borderRadius: '12px',
@@ -97,6 +114,9 @@ export default function CollectionsIndexPage() {
           ))}
         </div>
       </div>
+
+      {/* Permanent Bundle Offers Bar + Interactive Builder */}
+      <PermanentBundleBarModal />
     </div>
   );
 }

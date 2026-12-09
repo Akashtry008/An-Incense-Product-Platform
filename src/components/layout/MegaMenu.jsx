@@ -41,20 +41,20 @@ export default function MegaMenu() {
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
 
   useEffect(() => {
-    fetch('/api/collections')
+    fetch('/api/categories')
       .then((r) => r.json())
       .then((data) => {
-        if (data.collections && data.collections.length > 0) {
-          const mapped = data.collections.map((col, idx) => ({
-            title: col.title || col.name,
-            desc: col.description ? (col.description.slice(0, 36) + '...') : 'Pure Vedic formulation',
+        if (data.categories && data.categories.length > 0) {
+          const mapped = data.categories.slice(0, 6).map((col, idx) => ({
+            title: col.name || col.title,
+            desc: col.description ? (col.description.slice(0, 38) + '...') : 'Pure Vedic formulation',
             href: `/collections/${col.slug}`,
             icon: ICONS[idx % ICONS.length],
           }));
           setCategories(mapped);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   return (
@@ -74,9 +74,10 @@ export default function MegaMenu() {
         boxShadow: '0 20px 48px rgba(35, 25, 15, 0.12)',
         padding: '24px',
         display: 'grid',
-        gridTemplateColumns: '280px 1fr 280px',
+        gridTemplateColumns: '250px minmax(0, 1fr) 265px',
         gap: '24px',
         alignItems: 'stretch',
+        whiteSpace: 'normal',
         zIndex: 100,
       }}
     >
@@ -88,6 +89,7 @@ export default function MegaMenu() {
           position: 'relative',
           height: '100%',
           minHeight: '320px',
+          minWidth: 0,
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'flex-end',
@@ -129,7 +131,7 @@ export default function MegaMenu() {
       </div>
 
       {/* Column 2: Categories */}
-      <div>
+      <div style={{ minWidth: 0 }}>
         <p
           style={{
             fontSize: '0.75rem',
@@ -158,6 +160,7 @@ export default function MegaMenu() {
                   textDecoration: 'none',
                   color: '#1C1917',
                   transition: 'background-color 0.2s',
+                  minWidth: 0,
                 }}
                 className="mega-cat-item"
               >
@@ -176,11 +179,14 @@ export default function MegaMenu() {
                 >
                   <Icon size={16} />
                 </div>
-                <div>
-                  <h4 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0, color: '#1C1917' }}>
-                    {cat.title}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <h4 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0, color: '#1C1917', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span>{cat.title}</span>
+                    {/attar|perfume/i.test(cat.title) && (
+                      <span className="nav-new-badge">● NEW</span>
+                    )}
                   </h4>
-                  <p style={{ fontSize: '0.75rem', color: '#6B635B', margin: 0 }}>
+                  <p style={{ fontSize: '0.75rem', color: '#6B635B', margin: 0, whiteSpace: 'normal', lineHeight: 1.4 }}>
                     {cat.desc}
                   </p>
                 </div>
@@ -191,7 +197,7 @@ export default function MegaMenu() {
       </div>
 
       {/* Column 3: Packs & Merchandising (Balanced Symmetric Spacing) */}
-      <div style={{ display: 'flex', flexDirection: 'column' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         <p
           style={{
             fontSize: '0.75rem',
@@ -204,27 +210,29 @@ export default function MegaMenu() {
         >
           Select Pack Size
         </p>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flex: 1, justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flex: 1, justifyContent: 'space-between', minWidth: 0 }}>
           <Link
             href="/products/mysore-sandalwood-bambooless-incense"
             style={{
               display: 'block',
-              padding: '10px 12px',
+              padding: '12px 14px',
               borderRadius: '8px',
               backgroundColor: '#FAF7F2',
               border: '1px solid #EAE3D6',
               textDecoration: 'none',
               transition: 'border-color 0.2s, transform 0.2s',
+              whiteSpace: 'normal',
+              overflow: 'hidden',
             }}
             className="pack-card-hover"
           >
-            <span style={{ fontSize: '0.6875rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            <span style={{ fontSize: '0.6875rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block' }}>
               Beginners
             </span>
-            <h5 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '2px 0 2px', color: '#1C1917' }}>
+            <h5 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '2px 0 4px', color: '#1C1917', whiteSpace: 'normal' }}>
               Discovery Trial Packs
             </h5>
-            <p style={{ fontSize: '0.72rem', color: '#6B635B', margin: 0, lineHeight: 1.4 }}>
+            <p style={{ fontSize: '0.74rem', color: '#6B635B', margin: 0, lineHeight: 1.45, whiteSpace: 'normal' }}>
               Sample 5 signature divine fragrances before committing.
             </p>
           </Link>
@@ -233,23 +241,25 @@ export default function MegaMenu() {
             href="/collections/daily-puja-essentials"
             style={{
               display: 'block',
-              padding: '10px 12px',
+              padding: '12px 14px',
               borderRadius: '8px',
               backgroundColor: '#FAF7F2',
               border: '1px solid #EAE3D6',
               textDecoration: 'none',
               transition: 'border-color 0.2s, transform 0.2s',
+              whiteSpace: 'normal',
+              overflow: 'hidden',
             }}
             className="pack-card-hover"
           >
-            <span style={{ fontSize: '0.6875rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            <span style={{ fontSize: '0.6875rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block' }}>
               Everyday Puja
             </span>
-            <h5 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '2px 0 2px', color: '#1C1917' }}>
+            <h5 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '2px 0 4px', color: '#1C1917', whiteSpace: 'normal' }}>
               Pack of 40 Sticks
             </h5>
-            <p style={{ fontSize: '0.72rem', color: '#6B635B', margin: 0, lineHeight: 1.4 }}>
-              Hand-rolled with tree resins for morning & evening aarti.
+            <p style={{ fontSize: '0.74rem', color: '#6B635B', margin: 0, lineHeight: 1.45, whiteSpace: 'normal' }}>
+              Hand-rolled with tree resins for morning &amp; evening aarti.
             </p>
           </Link>
 
@@ -257,22 +267,24 @@ export default function MegaMenu() {
             href="/collections/refill-saver-packs"
             style={{
               display: 'block',
-              padding: '10px 12px',
+              padding: '12px 14px',
               borderRadius: '8px',
               backgroundColor: '#FAF7F2',
               border: '1px solid #EAE3D6',
               textDecoration: 'none',
               transition: 'border-color 0.2s, transform 0.2s',
+              whiteSpace: 'normal',
+              overflow: 'hidden',
             }}
             className="pack-card-hover"
           >
-            <span style={{ fontSize: '0.6875rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            <span style={{ fontSize: '0.6875rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block' }}>
               Economy Refill
             </span>
-            <h5 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '2px 0 2px', color: '#1C1917' }}>
+            <h5 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '2px 0 4px', color: '#1C1917', whiteSpace: 'normal' }}>
               Pack of 100 Sticks
             </h5>
-            <p style={{ fontSize: '0.72rem', color: '#6B635B', margin: 0, lineHeight: 1.4 }}>
+            <p style={{ fontSize: '0.74rem', color: '#6B635B', margin: 0, lineHeight: 1.45, whiteSpace: 'normal' }}>
               Value saver packaging designed to minimize box waste.
             </p>
           </Link>

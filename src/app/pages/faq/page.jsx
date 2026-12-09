@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Link from '@/components/common/Link';
 import { Search, ChevronDown, HelpCircle, MessageSquare, Phone, Mail } from 'lucide-react';
 import { INITIAL_FAQS } from '@/lib/seed-data';

@@ -1,5 +1,6 @@
 import React, { useEffect, useState, lazy, Suspense } from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
+import { ArrowUp } from 'lucide-react';
 
 // Core Layout Components
 import AnnouncementBar from '@/components/layout/AnnouncementBar';
@@ -13,7 +14,9 @@ import DevotionalRAGChatbot from '@/components/common/DevotionalRAGChatbot';
 import { CartProvider } from '@/context/CartContext';
 import { WishlistProvider } from '@/context/WishlistContext';
 import { ToastProvider } from '@/context/ToastContext';
+import { AuthProvider, useAuth } from '@/context/AuthContext';
 import ErrorBoundary from '@/components/common/ErrorBoundary';
+import AuthModal from '@/components/auth/AuthModal';
 
 // Primary Eager-Loaded Storefront Pages (Fast First Paint)
 import HomePage from '@/app/page';
@@ -32,11 +35,8 @@ const BlogPostPage = lazy(() => import('@/app/blogs/[slug]/page'));
 
 // Account Pages
 const AccountPage = lazy(() => import('@/app/account/page'));
-const LoginPage = lazy(() => import('@/app/account/login/page'));
-const RegisterPage = lazy(() => import('@/app/account/register/page'));
 const OrdersPage = lazy(() => import('@/app/account/orders/page'));
 const WishlistPage = lazy(() => import('@/app/account/wishlist/page'));
-const ForgotPasswordPage = lazy(() => import('@/app/account/forgot-password/page'));
 
 // Brand & Policies
 const AboutUsPage = lazy(() => import('@/app/pages/about-us/page'));
@@ -105,6 +105,30 @@ function SacredLoader() {
   );
 }
 
+function BackToTopButton() {
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setVisible(window.scrollY > 480);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  if (!visible) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+      className="back-to-top-btn"
+      aria-label="Scroll back to top"
+      title="Back to top"
+    >
+      <ArrowUp size={18} />
+    </button>
+  );
+}
+
 function StorefrontLayout({ children }) {
   const [sections, setSections] = useState(null);
 
@@ -135,10 +159,24 @@ function StorefrontLayout({ children }) {
       </main>
       <SiteFooter />
       {isSectionActive('floating_whatsapp') && <FloatingWhatsApp />}
+      <BackToTopButton />
       <CartDrawer />
       {isSectionActive('devotional_rag_chatbot') && <DevotionalRAGChatbot />}
     </ErrorBoundary>
   );
+}
+
+function LiveAuthRedirect({ mode = 'phone' }) {
+  const { openAuthModal } = useAuth();
+  const { search } = useLocation();
+
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    const redirectTo = params.get('redirect') || '/account';
+    openAuthModal({ mode, redirectTo });
+  }, [mode, search, openAuthModal]);
+
+  return <HomePage />;
 }
 
 function AdminRouteWrapper({ Component }) {
@@ -154,63 +192,67 @@ function AdminRouteWrapper({ Component }) {
 export default function App() {
   return (
     <ToastProvider>
-      <WishlistProvider>
-        <CartProvider>
-          <ScrollToTop />
-          <Routes>
-            {/* Storefront Routes */}
-            <Route path="/" element={<StorefrontLayout><HomePage /></StorefrontLayout>} />
-            <Route path="/collections" element={<StorefrontLayout><CollectionsPage /></StorefrontLayout>} />
-            <Route path="/collections/:slug" element={<StorefrontLayout><CollectionDetailPage /></StorefrontLayout>} />
-            <Route path="/products/:slug" element={<StorefrontLayout><ProductDetailPage /></StorefrontLayout>} />
-            <Route path="/cart" element={<StorefrontLayout><CartPage /></StorefrontLayout>} />
-            <Route path="/checkout" element={<StorefrontLayout><CheckoutPage /></StorefrontLayout>} />
-            <Route path="/checkout/confirmation/:orderNumber" element={<StorefrontLayout><OrderConfirmationPage /></StorefrontLayout>} />
-            <Route path="/search" element={<StorefrontLayout><SearchPage /></StorefrontLayout>} />
-            <Route path="/blogs" element={<StorefrontLayout><BlogsPage /></StorefrontLayout>} />
-            <Route path="/blogs/:slug" element={<StorefrontLayout><BlogPostPage /></StorefrontLayout>} />
+      <AuthProvider>
+        <WishlistProvider>
+          <CartProvider>
+            <ScrollToTop />
+            <AuthModal />
+            <Routes>
+              {/* Storefront Routes */}
+              <Route path="/" element={<StorefrontLayout><HomePage /></StorefrontLayout>} />
+              <Route path="/collections" element={<StorefrontLayout><CollectionsPage /></StorefrontLayout>} />
+              <Route path="/collections/:slug" element={<StorefrontLayout><CollectionDetailPage /></StorefrontLayout>} />
+              <Route path="/products/:slug" element={<StorefrontLayout><ProductDetailPage /></StorefrontLayout>} />
+              <Route path="/cart" element={<StorefrontLayout><CartPage /></StorefrontLayout>} />
+              <Route path="/checkout" element={<StorefrontLayout><CheckoutPage /></StorefrontLayout>} />
+              <Route path="/checkout/confirmation/:orderNumber" element={<StorefrontLayout><OrderConfirmationPage /></StorefrontLayout>} />
+              <Route path="/search" element={<StorefrontLayout><SearchPage /></StorefrontLayout>} />
+              <Route path="/blogs" element={<StorefrontLayout><BlogsPage /></StorefrontLayout>} />
+              <Route path="/blogs/:slug" element={<StorefrontLayout><BlogPostPage /></StorefrontLayout>} />
 
-            {/* Account Routes */}
-            <Route path="/account" element={<StorefrontLayout><AccountPage /></StorefrontLayout>} />
-            <Route path="/account/login" element={<StorefrontLayout><LoginPage /></StorefrontLayout>} />
-            <Route path="/account/register" element={<StorefrontLayout><RegisterPage /></StorefrontLayout>} />
-            <Route path="/account/orders" element={<StorefrontLayout><OrdersPage /></StorefrontLayout>} />
-            <Route path="/account/wishlist" element={<StorefrontLayout><WishlistPage /></StorefrontLayout>} />
-            <Route path="/account/forgot-password" element={<StorefrontLayout><ForgotPasswordPage /></StorefrontLayout>} />
+              {/* Account Routes (Login/Register handled via in-site AuthModal) */}
+              <Route path="/account" element={<StorefrontLayout><AccountPage /></StorefrontLayout>} />
+              <Route path="/account/login" element={<StorefrontLayout><LiveAuthRedirect mode="phone" /></StorefrontLayout>} />
+              <Route path="/account/register" element={<StorefrontLayout><LiveAuthRedirect mode="email-register" /></StorefrontLayout>} />
+              <Route path="/account/orders" element={<StorefrontLayout><OrdersPage /></StorefrontLayout>} />
+              <Route path="/account/wishlist" element={<StorefrontLayout><WishlistPage /></StorefrontLayout>} />
+              <Route path="/account/forgot-password" element={<StorefrontLayout><LiveAuthRedirect mode="forgot" /></StorefrontLayout>} />
 
-            {/* Brand & Policies */}
-            <Route path="/pages/about-us" element={<StorefrontLayout><AboutUsPage /></StorefrontLayout>} />
-            <Route path="/pages/wholesale" element={<StorefrontLayout><WholesalePage /></StorefrontLayout>} />
-            <Route path="/pages/faq" element={<StorefrontLayout><FAQPage /></StorefrontLayout>} />
-            <Route path="/pages/contact" element={<StorefrontLayout><ContactPage /></StorefrontLayout>} />
-            <Route path="/pages/shipping-policy" element={<StorefrontLayout><ShippingPolicyPage /></StorefrontLayout>} />
-            <Route path="/pages/return-refund-policy" element={<StorefrontLayout><ReturnPolicyPage /></StorefrontLayout>} />
-            <Route path="/pages/privacy-policy" element={<StorefrontLayout><PrivacyPolicyPage /></StorefrontLayout>} />
-            <Route path="/pages/terms-and-conditions" element={<StorefrontLayout><TermsPage /></StorefrontLayout>} />
-            <Route path="/track-order" element={<StorefrontLayout><TrackOrderPage /></StorefrontLayout>} />
-            <Route path="/track" element={<StorefrontLayout><TrackOrderPage /></StorefrontLayout>} />
+              {/* Brand & Policies */}
+              <Route path="/pages/about-us" element={<StorefrontLayout><AboutUsPage /></StorefrontLayout>} />
+              <Route path="/pages/wholesale" element={<StorefrontLayout><WholesalePage /></StorefrontLayout>} />
+              <Route path="/pages/faq" element={<StorefrontLayout><FAQPage /></StorefrontLayout>} />
+              <Route path="/pages/contact" element={<StorefrontLayout><ContactPage /></StorefrontLayout>} />
+              <Route path="/pages/shipping-policy" element={<StorefrontLayout><ShippingPolicyPage /></StorefrontLayout>} />
+              <Route path="/pages/return-refund-policy" element={<StorefrontLayout><ReturnPolicyPage /></StorefrontLayout>} />
+              <Route path="/pages/privacy-policy" element={<StorefrontLayout><PrivacyPolicyPage /></StorefrontLayout>} />
+              <Route path="/pages/terms-and-conditions" element={<StorefrontLayout><TermsPage /></StorefrontLayout>} />
+              <Route path="/track-order" element={<StorefrontLayout><TrackOrderPage /></StorefrontLayout>} />
+              <Route path="/pages/track-order" element={<StorefrontLayout><TrackOrderPage /></StorefrontLayout>} />
+              <Route path="/track" element={<StorefrontLayout><TrackOrderPage /></StorefrontLayout>} />
 
-            {/* Admin Operations Portal */}
-            <Route path="/admin" element={<AdminRouteWrapper Component={AdminOverviewPage} />} />
-            <Route path="/admin/customizer" element={<AdminRouteWrapper Component={AdminCustomizerPage} />} />
-            <Route path="/admin/communications" element={<AdminRouteWrapper Component={AdminCommunicationsPage} />} />
-            <Route path="/admin/settings" element={<AdminRouteWrapper Component={AdminCustomizerPage} />} />
-            <Route path="/admin/products" element={<AdminRouteWrapper Component={AdminProductsPage} />} />
-            <Route path="/admin/collections" element={<AdminRouteWrapper Component={AdminCollectionsPage} />} />
-            <Route path="/admin/orders" element={<AdminRouteWrapper Component={AdminOrdersPage} />} />
-            <Route path="/admin/banners" element={<AdminRouteWrapper Component={AdminBannersPage} />} />
-            <Route path="/admin/blogs" element={<AdminRouteWrapper Component={AdminBlogsPage} />} />
-            <Route path="/admin/payments" element={<AdminRouteWrapper Component={AdminPaymentsPage} />} />
-            <Route path="/admin/promotions" element={<AdminRouteWrapper Component={AdminPromotionsPage} />} />
-            <Route path="/admin/faqs" element={<AdminRouteWrapper Component={AdminFaqsPage} />} />
-            <Route path="/admin/testimonials" element={<AdminRouteWrapper Component={AdminTestimonialsPage} />} />
-            <Route path="/admin/users" element={<AdminRouteWrapper Component={AdminUsersPage} />} />
+              {/* Admin Operations Portal */}
+              <Route path="/admin" element={<AdminRouteWrapper Component={AdminOverviewPage} />} />
+              <Route path="/admin/customizer" element={<AdminRouteWrapper Component={AdminCustomizerPage} />} />
+              <Route path="/admin/communications" element={<AdminRouteWrapper Component={AdminCommunicationsPage} />} />
+              <Route path="/admin/settings" element={<AdminRouteWrapper Component={AdminCustomizerPage} />} />
+              <Route path="/admin/products" element={<AdminRouteWrapper Component={AdminProductsPage} />} />
+              <Route path="/admin/collections" element={<AdminRouteWrapper Component={AdminCollectionsPage} />} />
+              <Route path="/admin/orders" element={<AdminRouteWrapper Component={AdminOrdersPage} />} />
+              <Route path="/admin/banners" element={<AdminRouteWrapper Component={AdminBannersPage} />} />
+              <Route path="/admin/blogs" element={<AdminRouteWrapper Component={AdminBlogsPage} />} />
+              <Route path="/admin/payments" element={<AdminRouteWrapper Component={AdminPaymentsPage} />} />
+              <Route path="/admin/promotions" element={<AdminRouteWrapper Component={AdminPromotionsPage} />} />
+              <Route path="/admin/faqs" element={<AdminRouteWrapper Component={AdminFaqsPage} />} />
+              <Route path="/admin/testimonials" element={<AdminRouteWrapper Component={AdminTestimonialsPage} />} />
+              <Route path="/admin/users" element={<AdminRouteWrapper Component={AdminUsersPage} />} />
 
-            {/* Fallback 404 Route */}
-            <Route path="*" element={<StorefrontLayout><NotFoundPage /></StorefrontLayout>} />
-          </Routes>
-        </CartProvider>
-      </WishlistProvider>
+              {/* Fallback 404 Route */}
+              <Route path="*" element={<StorefrontLayout><NotFoundPage /></StorefrontLayout>} />
+            </Routes>
+          </CartProvider>
+        </WishlistProvider>
+      </AuthProvider>
     </ToastProvider>
   );
 }

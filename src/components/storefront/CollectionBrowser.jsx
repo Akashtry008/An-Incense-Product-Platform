@@ -236,7 +236,7 @@ export default function CollectionBrowser({ initialProducts, categoryName, categ
           </button>
         </div>
       ) : (
-        <div className="grid-3">
+        <div className="storefront-products-grid">
           {filteredProducts.map((product) => (
             <ProductCard key={product.id} product={product} />
           ))}

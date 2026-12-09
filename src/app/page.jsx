@@ -23,10 +23,9 @@ export default function HomePage() {
   });
   const [bestsellerProducts, setBestsellerProducts] = useState(() => {
     try {
-      const res = db.getProducts({ limit: 4 });
+      const res = db.getProducts({ limit: 20 });
       const prods = res?.products || res || [];
-      const best = prods.filter((p) => p.isBestseller);
-      return best.length > 0 ? best.slice(0, 4) : prods.slice(0, 4);
+      return [...prods].sort((a, b) => (b.isBestseller ? 1 : 0) - (a.isBestseller ? 1 : 0));
     } catch {
       return [];
     }
@@ -53,7 +52,7 @@ export default function HomePage() {
   });
   const [reviews, setReviews] = useState(() => {
     try {
-      return (db.getReviews ? db.getReviews() : []).slice(0, 3);
+      return (db.getReviews ? db.getReviews() : []).slice(0, 8);
     } catch {
       return [];
     }
@@ -82,27 +81,26 @@ export default function HomePage() {
       .catch((e) => console.error('Sections fetch error:', e));
 
     // Fetch live storefront data from FastAPI + MongoDB backend
-    fetch('/api/products?isBestseller=true&limit=4')
+    fetch('/api/products?limit=24')
       .then((r) => r.json())
       .then((data) => {
         if (data.products && data.products.length > 0) {
-          setBestsellerProducts(data.products);
-        } else {
-          fetch('/api/products?limit=4')
-            .then((r2) => r2.json())
-            .then((d2) => {
-              if (d2.products) setBestsellerProducts(d2.products);
-            });
+          const sorted = [...data.products].sort(
+            (a, b) => (b.isBestseller ? 1 : 0) - (a.isBestseller ? 1 : 0)
+          );
+          setBestsellerProducts(sorted);
         }
       })
       .catch((e) => console.error('Products fetch error:', e));
 
-    fetch('/api/collections')
+    fetch('/api/categories')
       .then((r) => r.json())
       .then((data) => {
-        if (data.collections) setCategories(data.collections);
+        if (data.categories && data.categories.length > 0) {
+          setCategories(data.categories);
+        }
       })
-      .catch((e) => console.error('Collections fetch error:', e));
+      .catch((e) => console.error('Categories fetch error:', e));
 
     fetch('/api/banners')
       .then((r) => r.json())
@@ -122,14 +120,14 @@ export default function HomePage() {
     fetch('/api/faqs')
       .then((r) => r.json())
       .then((data) => {
-        if (data.faqs) setFaqs(data.faqs.slice(0, 4));
+        if (data.faqs) setFaqs(data.faqs.slice(0, 8));
       })
       .catch((e) => console.error('FAQs fetch error:', e));
 
     fetch('/api/reviews')
       .then((r) => r.json())
       .then((data) => {
-        if (data.reviews) setReviews(data.reviews.slice(0, 3));
+        if (data.reviews) setReviews(data.reviews.slice(0, 8));
       })
       .catch((e) => console.error('Reviews fetch error:', e));
   }, []);

@@ -2,11 +2,12 @@ export function cn(...inputs) {
   return inputs.filter(Boolean).join(' ');
 }
 
-export function formatPrice(amount) {
+export function formatPrice(amount, showDecimals = false) {
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
-    maximumFractionDigits: 0,
+    minimumFractionDigits: showDecimals ? 2 : 0,
+    maximumFractionDigits: showDecimals ? 2 : 0,
   }).format(amount || 0);
 }
 
