@@ -2888,6 +2888,7 @@ async def get_site_settings():
             "freeShippingThreshold": 499,
             "flatShippingFee": 50,
             "codEnabled": True,
+            "ritualQuizEnabled": True,
             "contactPhone": "+91 (0120) 489-7200",
             "contactEmail": "care@vedapavitra.com",
             "whatsappNumber": "919876543210",
@@ -2902,7 +2903,21 @@ async def get_site_settings():
         settings = default_settings
     elif "headerMenus" not in settings or not isinstance(settings.get("headerMenus"), list):
         settings["headerMenus"] = DEFAULT_HEADER_MENUS
+    if "ritualQuizEnabled" not in settings:
+        settings["ritualQuizEnabled"] = True
     return clean_mongo_doc(settings)
+
+
+@app.patch("/api/admin/settings/ritual-quiz")
+async def toggle_ritual_quiz(payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
+    """Enable or disable the storefront 3-Step Ritual Finder Quiz."""
+    enabled = bool(payload.get("ritualQuizEnabled", True))
+    await settings_col.update_one(
+        {"id": "site_settings"},
+        {"$set": {"id": "site_settings", "ritualQuizEnabled": enabled, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    return {"success": True, "ritualQuizEnabled": enabled}
 
 
 @app.get("/api/admin/settings")
@@ -5307,6 +5322,10 @@ async def get_admin_stock_alerts(admin: Dict[str, Any] = Depends(require_admin_u
 @app.post("/api/recommendations/ritual-finder")
 async def recommend_ritual_bundle(payload: Dict[str, Any] = Body(...)):
     """Interactive 3-step Aroma & Puja Finder scoring engine returning Top 3 personalized packs."""
+    settings_doc = await settings_col.find_one({"id": "site_settings"})
+    if settings_doc and settings_doc.get("ritualQuizEnabled") is False:
+        raise HTTPException(status_code=403, detail="Ritual Finder Quiz is currently disabled by administrator.")
+
     purpose = (payload.get("purpose") or "daily_aarti").lower()
     smoke = (payload.get("smokeSensitivity") or "ultra_mild").lower()
     aroma = (payload.get("aromaPreference") or "sandalwood").lower()

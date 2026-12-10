@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Tag, Plus, CheckCircle2, Gift, Percent, ToggleLeft, ToggleRight, Sparkles, Edit2, Save, X } from 'lucide-react';
+import { Tag, Plus, CheckCircle2, Gift, Percent, ToggleLeft, ToggleRight, Sparkles, Edit2, Save, X, Compass } from 'lucide-react';
 import { formatPrice, getAdminAuthHeaders } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import ImageUploadField from '@/components/admin/ImageUploadField';
@@ -8,6 +8,8 @@ export default function AdminPromotionsPage() {
   const { showToast } = useToast();
   const [coupons, setCoupons] = useState([]);
   const [permanentOffers, setPermanentOffers] = useState([]);
+  const [ritualQuizEnabled, setRitualQuizEnabled] = useState(true);
+  const [isTogglingQuiz, setIsTogglingQuiz] = useState(false);
   const [catalogProducts, setCatalogProducts] = useState([]);
   const [editingOffer, setEditingOffer] = useState(null);
   const [isSavingOffer, setIsSavingOffer] = useState(false);
@@ -25,7 +27,49 @@ export default function AdminPromotionsPage() {
     loadCoupons();
     loadPermanentOffers();
     loadCatalogProducts();
+    loadRitualQuizSetting();
   }, []);
+
+  const loadRitualQuizSetting = async () => {
+    try {
+      const res = await fetch('/api/admin/settings', {
+        headers: getAdminAuthHeaders(),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setRitualQuizEnabled(data?.ritualQuizEnabled !== false);
+      }
+    } catch {}
+  };
+
+  const handleToggleRitualQuiz = async () => {
+    const nextEnabled = !ritualQuizEnabled;
+    setIsTogglingQuiz(true);
+    try {
+      const res = await fetch('/api/admin/settings/ritual-quiz', {
+        method: 'PATCH',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ ritualQuizEnabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setRitualQuizEnabled(data.ritualQuizEnabled !== false);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('vedapavitra:settings-updated', { detail: { ritualQuizEnabled: data.ritualQuizEnabled !== false } }));
+        }
+        showToast?.(
+          `Ritual Finder Quiz is now ${data.ritualQuizEnabled ? 'ACTIVE on storefront' : 'DISABLED'}`,
+          'success'
+        );
+      } else {
+        showToast?.(data.detail || 'Could not update Ritual Quiz setting', 'error');
+      }
+    } catch {
+      showToast?.('Failed to update Ritual Quiz setting', 'error');
+    } finally {
+      setIsTogglingQuiz(false);
+    }
+  };
 
   const loadPermanentOffers = async () => {
     try {
@@ -317,6 +361,70 @@ export default function AdminPromotionsPage() {
               </button>
             </div>
           ))}
+        </div>
+
+        {/* Ritual Finder Quiz Toggle Control */}
+        <div
+          style={{
+            marginTop: '18px',
+            backgroundColor: '#FFF',
+            border: ritualQuizEnabled ? '1.5px solid #C8822A' : '1px solid #E5E7EB',
+            borderRadius: '14px',
+            padding: '16px 20px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '14px',
+            flexWrap: 'wrap',
+            opacity: ritualQuizEnabled ? 1 : 0.78,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '10px',
+                backgroundColor: '#FAF0E4',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Compass size={19} color="#C8822A" />
+            </div>
+            <div>
+              <h3 style={{ fontFamily: 'Georgia, serif', fontSize: '1.05rem', margin: 0, color: '#1C1917' }}>
+                3-Step Ritual Finder Quiz
+              </h3>
+              <p style={{ fontSize: '0.8rem', color: '#6B635B', margin: '2px 0 0' }}>
+                Show or hide the interactive Ritual Finder Quiz button in the bottom sticky offer bar and Sadhna AI Assistant.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={isTogglingQuiz}
+            onClick={handleToggleRitualQuiz}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 14px',
+              borderRadius: '999px',
+              border: 'none',
+              cursor: isTogglingQuiz ? 'wait' : 'pointer',
+              fontSize: '0.8rem',
+              fontWeight: 700,
+              backgroundColor: ritualQuizEnabled ? '#DCFCE7' : '#F3F4F6',
+              color: ritualQuizEnabled ? '#166534' : '#6B7280',
+            }}
+          >
+            {ritualQuizEnabled ? <ToggleRight size={18} /> : <ToggleLeft size={18} />}
+            {ritualQuizEnabled ? 'Enabled' : 'Disabled'}
+          </button>
         </div>
       </div>
 

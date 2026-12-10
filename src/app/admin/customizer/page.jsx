@@ -69,6 +69,7 @@ export default function AdminCustomizerPage() {
     freeShippingThreshold: 499,
     flatShippingFee: 50,
     codEnabled: true,
+    ritualQuizEnabled: true,
     contactPhone: '+91 (0120) 489-7200',
     contactEmail: 'care@vedapavitra.com',
     whatsappNumber: '919876543210',
@@ -177,6 +178,7 @@ export default function AdminCustomizerPage() {
             ...sData,
             logoWidth: Number(sData.logoWidth) || 180,
             logoHeight: Number(sData.logoHeight) || 44,
+            ritualQuizEnabled: sData.ritualQuizEnabled !== false,
             headerMenus: Array.isArray(sData.headerMenus) ? sData.headerMenus : prev.headerMenus,
           }));
         }
@@ -215,6 +217,9 @@ export default function AdminCustomizerPage() {
 
       if (res.ok) {
         const data = await res.json();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('vedapavitra:settings-updated', { detail: data.settings || settings }));
+        }
         showToast?.('Platform customizations saved successfully!', 'success');
       } else {
         const errData = await res.json().catch(() => ({}));
@@ -1359,6 +1364,21 @@ export default function AdminCustomizerPage() {
                 />
                 <span>Enable Cash On Delivery (COD) Checkout Option</span>
               </label>
+            </div>
+
+            <div style={{ marginBottom: '10px', paddingTop: '12px', borderTop: '1px solid #F1EAE0' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.9rem', fontWeight: 700, color: '#292524', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={settings.ritualQuizEnabled !== false}
+                  onChange={(e) => setSettings({ ...settings, ritualQuizEnabled: e.target.checked })}
+                  style={{ width: '18px', height: '18px', accentColor: '#C8822A' }}
+                />
+                <span>Enable 3-Step Ritual Finder Quiz (Sticky Bar &amp; AI Assistant)</span>
+              </label>
+              <span style={{ display: 'block', marginLeft: '28px', marginTop: '4px', fontSize: '0.75rem', color: '#78716C' }}>
+                Uncheck to hide and disable the interactive Ritual Finder Quiz across the storefront.
+              </span>
             </div>
           </div>
 

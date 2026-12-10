@@ -48,12 +48,13 @@ export default function RitualFinderModal({ isOpen, onClose }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(finalAnswers),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         setResult(data);
         setStep(4);
       } else {
-        showToast('Could not generate ritual recommendations', 'error');
+        showToast(data?.detail || 'Could not generate ritual recommendations', 'error');
+        if (res.status === 403) onClose?.();
       }
     } catch {
       showToast('Network error loading ritual matches', 'error');

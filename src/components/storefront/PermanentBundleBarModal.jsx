@@ -28,13 +28,15 @@ export default function PermanentBundleBarModal({ categorySlug = '', extraBottom
   const [selectedItems, setSelectedItems] = useState([]);
   const [isBarMinimized, setIsBarMinimized] = useState(false);
   const [isQuizOpen, setIsQuizOpen] = useState(false);
+  const [ritualQuizEnabled, setRitualQuizEnabled] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([
       fetch('/api/permanent-offers').then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetch('/api/products?limit=80').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    ]).then(([offerData, prodData]) => {
+      fetch('/api/settings').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([offerData, prodData, settingsData]) => {
       if (cancelled) return;
       if (offerData?.success && Array.isArray(offerData.offers)) {
         setOffers(offerData.offers);
@@ -42,9 +44,21 @@ export default function PermanentBundleBarModal({ categorySlug = '', extraBottom
       if (prodData?.products) {
         setProducts(prodData.products);
       }
+      if (settingsData && typeof settingsData.ritualQuizEnabled === 'boolean') {
+        setRitualQuizEnabled(settingsData.ritualQuizEnabled);
+        if (!settingsData.ritualQuizEnabled) setIsQuizOpen(false);
+      }
     });
+    const onSettingsUpdated = (e) => {
+      if (typeof e?.detail?.ritualQuizEnabled === 'boolean') {
+        setRitualQuizEnabled(e.detail.ritualQuizEnabled);
+        if (!e.detail.ritualQuizEnabled) setIsQuizOpen(false);
+      }
+    };
+    window.addEventListener('vedapavitra:settings-updated', onSettingsUpdated);
     return () => {
       cancelled = true;
+      window.removeEventListener('vedapavitra:settings-updated', onSettingsUpdated);
     };
   }, []);
 
@@ -218,26 +232,28 @@ export default function PermanentBundleBarModal({ categorySlug = '', extraBottom
               </div>
             ))}
 
-            <button
-              type="button"
-              onClick={() => setIsQuizOpen(true)}
-              style={{
-                padding: '8px 13px',
-                borderRadius: '999px',
-                border: '1px solid #C89B5B',
-                backgroundColor: '#FFFDF9',
-                color: '#7D5428',
-                fontSize: '0.77rem',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <Compass size={14} color="#C8822A" /> Ritual Finder Quiz
-            </button>
+            {ritualQuizEnabled && (
+              <button
+                type="button"
+                onClick={() => setIsQuizOpen(true)}
+                style={{
+                  padding: '8px 13px',
+                  borderRadius: '999px',
+                  border: '1px solid #C89B5B',
+                  backgroundColor: '#FFFDF9',
+                  color: '#7D5428',
+                  fontSize: '0.77rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Compass size={14} color="#C8822A" /> Ritual Finder Quiz
+              </button>
+            )}
 
             <button
               type="button"
@@ -622,7 +638,9 @@ export default function PermanentBundleBarModal({ categorySlug = '', extraBottom
       )}
 
       {/* Interactive 3-Step Ritual & Aroma Finder Modal */}
-      <RitualFinderModal isOpen={isQuizOpen} onClose={() => setIsQuizOpen(false)} />
+      {ritualQuizEnabled && (
+        <RitualFinderModal isOpen={isQuizOpen} onClose={() => setIsQuizOpen(false)} />
+      )}
     </>
   );
 }
