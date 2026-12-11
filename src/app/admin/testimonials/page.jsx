@@ -440,6 +440,11 @@ export default function AdminTestimonialsPage() {
                   recommendedWidth={800}
                   recommendedHeight={600}
                   aspectRatioText="4:3 Landscape"
+                  responsiveSpecs={{
+                    desktop: '16:10 marquee card + lightbox',
+                    tablet: '16:10 2-up deck',
+                    mobile: '16:10 2.1-up swipe card',
+                  }}
                   value={formData.imageUrl}
                   onChange={(url) => setFormData({ ...formData, imageUrl: url })}
                   previewHeight={90}
@@ -449,6 +454,11 @@ export default function AdminTestimonialsPage() {
                   recommendedWidth={300}
                   recommendedHeight={300}
                   aspectRatioText="1:1 Square"
+                  responsiveSpecs={{
+                    desktop: '40×40 px avatar + zoom',
+                    tablet: '38×38 px avatar',
+                    mobile: '34×34 px avatar',
+                  }}
                   value={formData.avatar}
                   onChange={(url) => setFormData({ ...formData, avatar: url })}
                   previewHeight={90}

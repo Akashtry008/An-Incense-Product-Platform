@@ -2794,4 +2794,19 @@ svg {
   }
 }
 
+.vp-bundle-minimized-dock {
+  position: fixed;
+  bottom: calc(28px + var(--vp-extra-offset, 0px));
+  left: 94px;
+  z-index: 82;
+}
+
+@media (max-width: 640px) {
+  .vp-bundle-minimized-dock {
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+}
+
 

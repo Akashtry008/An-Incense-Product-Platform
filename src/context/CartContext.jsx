@@ -17,19 +17,7 @@ export function CartProvider({ children }) {
   });
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [cartNote, setCartNoteState] = useState(() => {
-    if (typeof window === 'undefined') return '';
-    return localStorage.getItem('vp_cart_note') || '';
-  });
   const { showToast } = useToast();
-
-  const setCartNote = useCallback((note) => {
-    setCartNoteState(note);
-    if (typeof window !== 'undefined') {
-      if (note) localStorage.setItem('vp_cart_note', note);
-      else localStorage.removeItem('vp_cart_note');
-    }
-  }, []);
 
   const getGuestToken = () => {
     if (typeof window === 'undefined') return 'gt_ssr';
@@ -186,6 +174,10 @@ export function CartProvider({ children }) {
             showToast(data.data.message || `Coupon ${code} applied!`, 'success');
             handled = true;
           }
+        } else if (res.status >= 400 && res.status < 500) {
+          const errData = await res.json().catch(() => ({}));
+          showToast(errData.detail || errData.message || 'Could not apply coupon', 'error');
+          return;
         }
       } catch {
         // network error
@@ -321,8 +313,6 @@ export function CartProvider({ children }) {
         itemCount,
         isDrawerOpen,
         isLoading,
-        cartNote,
-        setCartNote,
         openDrawer: () => setIsDrawerOpen(true),
         closeDrawer: () => setIsDrawerOpen(false),
         addToCart,

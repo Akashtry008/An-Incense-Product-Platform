@@ -70,6 +70,7 @@ export default function AdminCustomizerPage() {
     flatShippingFee: 50,
     codEnabled: true,
     ritualQuizEnabled: true,
+    chatbotEnabled: true,
     contactPhone: '+91 (0120) 489-7200',
     contactEmail: 'care@vedapavitra.com',
     whatsappNumber: '919876543210',
@@ -179,6 +180,7 @@ export default function AdminCustomizerPage() {
             logoWidth: Number(sData.logoWidth) || 180,
             logoHeight: Number(sData.logoHeight) || 44,
             ritualQuizEnabled: sData.ritualQuizEnabled !== false,
+            chatbotEnabled: sData.chatbotEnabled !== false,
             headerMenus: Array.isArray(sData.headerMenus) ? sData.headerMenus : prev.headerMenus,
           }));
         }
@@ -649,7 +651,15 @@ export default function AdminCustomizerPage() {
                 value={settings.brandLogo}
                 onChange={(url) => setSettings({ ...settings, brandLogo: url })}
                 label="Store Header & Brand Logo"
-                aspectHint="Recommended: Transparent PNG or SVG (300 x 80 px)"
+                recommendedWidth={240}
+                recommendedHeight={60}
+                aspectRatioText="4:1 Horizontal"
+                responsiveSpecs={{
+                  desktop: `${settings.logoWidth || 180}×${settings.logoHeight || 44} px header`,
+                  tablet: '160×40 px header',
+                  mobile: '130×36 px compact bar',
+                }}
+                helperText="Transparent PNG or SVG recommended. Automatically scales inside the top navigation bar across all screens."
               />
             </div>
 
@@ -1378,6 +1388,21 @@ export default function AdminCustomizerPage() {
               </label>
               <span style={{ display: 'block', marginLeft: '28px', marginTop: '4px', fontSize: '0.75rem', color: '#78716C' }}>
                 Uncheck to hide and disable the interactive Ritual Finder Quiz across the storefront.
+              </span>
+            </div>
+
+            <div style={{ marginBottom: '10px', paddingTop: '12px', borderTop: '1px solid #F1EAE0' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.9rem', fontWeight: 700, color: '#292524', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={settings.chatbotEnabled !== false}
+                  onChange={(e) => setSettings({ ...settings, chatbotEnabled: e.target.checked })}
+                  style={{ width: '18px', height: '18px', accentColor: '#C8822A' }}
+                />
+                <span>Enable Sadhna AI Devotional Chatbot Widget</span>
+              </label>
+              <span style={{ display: 'block', marginLeft: '28px', marginTop: '4px', fontSize: '0.75rem', color: '#78716C' }}>
+                Uncheck to hide the floating AI chat assistant icon and disable chat queries across the storefront.
               </span>
             </div>
           </div>

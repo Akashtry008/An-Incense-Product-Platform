@@ -1,13 +1,28 @@
-import React, { useState, useRef } from 'react';
-import { Video, UploadCloud, Trash2, CheckCircle2, AlertTriangle, Play, Pause, Film } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Video, UploadCloud, Trash2, CheckCircle2, AlertTriangle, Play, Pause, Film, Monitor, Tablet, Smartphone } from 'lucide-react';
+import { getAdminAuthHeaders } from '@/lib/utils';
+
+function formatVideoRatio(w, h) {
+  if (!w || !h) return '';
+  const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
+  const g = gcd(Math.round(w), Math.round(h));
+  const rw = Math.round(w / g);
+  const rh = Math.round(h / g);
+  if (rw <= 20 && rh <= 20) return `${rw}:${rh}`;
+  return `${(w / h).toFixed(2)}:1`;
+}
 
 /**
  * VideoUploadField
- * Reusable Admin video uploader with file size verification (e.g. 35MB limit),
- * format validation, instant video preview player, and URL/Upload toggle.
+ * Reusable Admin video uploader with target/responsive dimensions, original video resolution
+ * & duration detection, file size validation, instant preview player, and URL/Upload toggle.
  */
 export default function VideoUploadField({
   label = 'Product Hover Video (Optional)',
+  recommendedWidth = 1080,
+  recommendedHeight = 1080,
+  aspectRatioText = '1:1 Square / 16:9 HD',
+  responsiveSpecs = null,
   value = '',
   onChange,
   maxSizeMB = 35,
@@ -21,6 +36,19 @@ export default function VideoUploadField({
   const [mode, setMode] = useState('upload'); // 'upload' | 'url'
   const [isPlaying, setIsPlaying] = useState(false);
   const [fileDetails, setFileDetails] = useState(null);
+  const [detectedMeta, setDetectedMeta] = useState(null);
+
+  const effectiveResponsive = responsiveSpecs || {
+    desktop: `Up to ${recommendedWidth}×${recommendedHeight} px`,
+    tablet: `${Math.round(recommendedWidth * 0.65)}×${Math.round(recommendedHeight * 0.65)} px`,
+    mobile: `${Math.min(recommendedWidth, 720)}×${Math.round((Math.min(recommendedWidth, 720) / Math.max(recommendedWidth, 1)) * recommendedHeight)} px`,
+  };
+
+  useEffect(() => {
+    if (!value) {
+      setDetectedMeta(null);
+    }
+  }, [value]);
 
   const maxSizeBytes = maxSizeMB * 1024 * 1024;
 
@@ -54,9 +82,8 @@ export default function VideoUploadField({
       const formData = new FormData();
       formData.append('file', file);
 
-      const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
-      const uploadHeaders = { 'X-Dev-Admin': 'true' };
-      if (token) uploadHeaders.Authorization = `Bearer ${token}`;
+      const uploadHeaders = getAdminAuthHeaders();
+      delete uploadHeaders['Content-Type'];
 
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
@@ -109,14 +136,29 @@ export default function VideoUploadField({
 
   return (
     <div style={{ marginBottom: '16px' }}>
-      {/* Header with Title and Mode Switcher */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+      {/* Header with Title, Target Size Badge, and Mode Switcher */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
         <label style={{ fontSize: '0.85rem', fontWeight: 600, color: '#44403C', display: 'flex', alignItems: 'center', gap: '6px' }}>
           <Film size={15} color="#C8822A" />
           {label} {required && <span style={{ color: '#DC2626' }}>*</span>}
         </label>
 
-        <div style={{ display: 'flex', gap: '4px', backgroundColor: '#F5F5F4', padding: '2px', borderRadius: '6px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <span
+            style={{
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              color: '#9B3828',
+              backgroundColor: '#FAF0E4',
+              border: '1px solid #F3DFC1',
+              padding: '2px 8px',
+              borderRadius: '6px',
+            }}
+          >
+            Target: {recommendedWidth} × {recommendedHeight} px ({aspectRatioText})
+          </span>
+
+          <div style={{ display: 'flex', gap: '4px', backgroundColor: '#F5F5F4', padding: '2px', borderRadius: '6px' }}>
           <button
             type="button"
             onClick={() => setMode('upload')}
@@ -152,6 +194,29 @@ export default function VideoUploadField({
             Direct URL
           </button>
         </div>
+        </div>
+      </div>
+
+      {/* Responsive Video Breakpoint Specs */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '6px',
+          marginBottom: '8px',
+          fontSize: '0.69rem',
+          color: '#57534E',
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#F5F2EC', border: '1px solid #EAE2D6', borderRadius: '6px', padding: '2px 7px' }}>
+          <Monitor size={11} color="#C8822A" /> <strong>Desktop:</strong> {effectiveResponsive.desktop}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#F5F2EC', border: '1px solid #EAE2D6', borderRadius: '6px', padding: '2px 7px' }}>
+          <Tablet size={11} color="#C8822A" /> <strong>Tablet:</strong> {effectiveResponsive.tablet}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#F5F2EC', border: '1px solid #EAE2D6', borderRadius: '6px', padding: '2px 7px' }}>
+          <Smartphone size={11} color="#C8822A" /> <strong>Mobile:</strong> {effectiveResponsive.mobile}
+        </span>
       </div>
 
       {/* Upload Zone / URL Input */}
@@ -235,6 +300,16 @@ export default function VideoUploadField({
               muted
               loop
               playsInline
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                if (v.videoWidth && v.videoHeight) {
+                  setDetectedMeta({
+                    width: v.videoWidth,
+                    height: v.videoHeight,
+                    duration: v.duration && Number.isFinite(v.duration) ? v.duration.toFixed(1) : null,
+                  });
+                }
+              }}
               style={{ width: '100%', height: '100%', objectFit: 'cover' }}
             />
             <button
@@ -264,11 +339,19 @@ export default function VideoUploadField({
             <div style={{ fontSize: '0.72rem', color: '#A8A29E', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {value}
             </div>
-            {fileDetails && (
-              <div style={{ fontSize: '0.7rem', color: '#D4C9B8', marginTop: '2px' }}>
-                Size: {fileDetails.sizeMB} MB
-              </div>
-            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' }}>
+              {detectedMeta && (
+                <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', backgroundColor: '#ECFDF5', color: '#047857' }}>
+                  Original: {detectedMeta.width} × {detectedMeta.height} px ({formatVideoRatio(detectedMeta.width, detectedMeta.height)})
+                  {detectedMeta.duration ? ` • ${detectedMeta.duration}s` : ''}
+                </span>
+              )}
+              {fileDetails && (
+                <span style={{ fontSize: '0.68rem', fontWeight: 600, padding: '1px 6px', borderRadius: '4px', backgroundColor: '#292524', color: '#D4C9B8' }}>
+                  File: {fileDetails.sizeMB} MB
+                </span>
+              )}
+            </div>
           </div>
 
           <button

@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Link from '@/components/common/Link';
 import { useCart } from '@/context/CartContext';
+import { useAuth } from '@/context/AuthContext';
 import { formatPrice } from '@/lib/utils';
 import { ShoppingBag, ArrowRight, Trash2, CheckCircle2, Tag } from 'lucide-react';
 
 export default function CartPage() {
   const navigate = useNavigate();
+  const { openAuthModal } = useAuth();
   const {
     cart,
     totals,
@@ -18,13 +20,16 @@ export default function CartPage() {
   } = useCart();
 
   const [couponCode, setCouponCode] = useState('');
-  const [orderNote, setOrderNote] = useState('');
   const [isApplying, setIsApplying] = useState(false);
 
   const handleProceedToCheckout = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/auth/me');
+      const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+      const res = await fetch('/api/auth/me', {
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.user) {
@@ -33,7 +38,7 @@ export default function CartPage() {
         }
       }
     } catch (err) {}
-    navigate('/account/login?redirect=/checkout');
+    openAuthModal({ mode: 'phone', redirectTo: '/checkout' });
   };
 
   const handleApply = async (e) => {
@@ -133,7 +138,16 @@ export default function CartPage() {
                   gap: '20px',
                 }}
               >
-                {cart.items.map((item) => (
+                {cart.items.map((item) => {
+                  const unitPrice = Number(item.variant?.price ?? item.price ?? 0);
+                  const displayTitle = item.product?.title || item.title || 'Sacred Product';
+                  const displayVariant = item.variant?.title || item.variantTitle || 'Standard Pack';
+                  const displayImg =
+                    item.product?.images?.[0]?.url ||
+                    item.variant?.image ||
+                    item.image ||
+                    'https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=200&q=80';
+                  return (
                   <div
                     key={item.id}
                     style={{
@@ -145,20 +159,35 @@ export default function CartPage() {
                     }}
                   >
                     <img
-                      src={item.product?.images?.[0]?.url || 'https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=200&q=80'}
-                      alt={item.product?.title}
+                      src={displayImg}
+                      alt={displayTitle}
                       style={{ width: '84px', height: '84px', borderRadius: '8px', objectFit: 'cover' }}
                     />
 
                     <div style={{ flex: 1 }}>
-                      <Link href={`/products/${item.product?.slug}`}>
+                      <Link href={item.isPureCombo || !item.product?.slug ? '/collections' : `/products/${item.product.slug}`}>
                         <h3 style={{ fontSize: '1.05rem', fontWeight: 600, color: '#1C1917', marginBottom: '4px' }}>
-                          {item.product?.title}
+                          {displayTitle}
                         </h3>
                       </Link>
 
                       <p style={{ fontSize: '0.8125rem', color: '#6B635B', marginBottom: '8px' }}>
-                        {item.variant?.title}
+                        {displayVariant}
+                        {item.isPureCombo && (
+                          <span
+                            style={{
+                              marginLeft: '8px',
+                              backgroundColor: '#FAF0E4',
+                              color: '#9D6616',
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              fontSize: '0.6875rem',
+                              fontWeight: 700,
+                            }}
+                          >
+                            PURE COMBO
+                          </span>
+                        )}
                         {item.isGiftItem && (
                           <span
                             style={{
@@ -175,6 +204,21 @@ export default function CartPage() {
                           </span>
                         )}
                       </p>
+
+                      {item.isPureCombo && (
+                        <div style={{ marginBottom: '10px', padding: '8px 10px', borderRadius: '8px', backgroundColor: '#FAF7F2', border: '1px solid #EAE0D0', fontSize: '0.78rem', color: '#44403C' }}>
+                          {(item.comboItems || []).map((sub, idx) => (
+                            <div key={`${sub.productId}-${idx}`}>
+                              • {sub.title} <span style={{ color: '#78716C' }}>({sub.variantTitle})</span>
+                            </div>
+                          ))}
+                          {(item.freeGifts || []).map((fg, gIdx) => (
+                            <div key={`${fg.id}-${gIdx}`} style={{ color: '#1E5E3A', fontWeight: 600, marginTop: '3px' }}>
+                              + {fg.title} • FREE
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                         {item.isGiftItem ? (
@@ -201,7 +245,7 @@ export default function CartPage() {
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
                           <span style={{ fontSize: '1.05rem', fontWeight: 600 }}>
-                            {item.isGiftItem ? '₹0' : formatPrice(item.variant?.price * item.quantity)}
+                            {item.isGiftItem ? '₹0' : formatPrice(unitPrice * item.quantity)}
                           </span>
 
                           {!item.isGiftItem && (
@@ -217,28 +261,8 @@ export default function CartPage() {
                       </div>
                     </div>
                   </div>
-                ))}
-              </div>
-
-              {/* Order Notes */}
-              <div style={{ marginTop: '24px' }}>
-                <label style={{ display: 'block', fontSize: '0.875rem', fontWeight: 600, marginBottom: '6px' }}>
-                  Special Pooja Instructions / Gift Note (Optional)
-                </label>
-                <textarea
-                  rows={3}
-                  placeholder="Include any specific packaging request or auspicious message..."
-                  value={orderNote}
-                  onChange={(e) => setOrderNote(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '12px',
-                    borderRadius: '8px',
-                    border: '1px solid #D4C9B8',
-                    backgroundColor: '#FFF',
-                    fontSize: '0.9rem',
-                  }}
-                />
+                  );
+                })}
               </div>
             </div>
 

@@ -68,7 +68,7 @@ app.mount("/uploads", StaticFiles(directory=UPLOADS_DIR), name="uploads")
 # Enable CORS for React frontend (Vite default 5173, Next/preview 3000, 8000, and explicitly configured domains)
 ALLOWED_ORIGINS_ENV = os.getenv("ALLOWED_ORIGINS", "")
 if ALLOWED_ORIGINS_ENV:
-    allowed_origins = [o.strip() for o in ALLOWED_ORIGINS_ENV.split(",") if o.strip()]
+    allowed_origins = [o.strip().rstrip("/") for o in ALLOWED_ORIGINS_ENV.split(",") if o.strip()]
 else:
     allowed_origins = [
         "http://localhost:3000",
@@ -78,6 +78,15 @@ else:
         "http://localhost:8000",
         "http://127.0.0.1:8000",
     ]
+    for env_key in ("FRONTEND_URL", "SITE_BASE_URL", "RENDER_EXTERNAL_URL"):
+        val = (os.getenv(env_key) or "").strip().rstrip("/")
+        if val and val not in allowed_origins:
+            allowed_origins.append(val)
+    vercel_url = (os.getenv("VERCEL_URL") or "").strip()
+    if vercel_url:
+        full_vercel = vercel_url if vercel_url.startswith("http") else f"https://{vercel_url}"
+        if full_vercel not in allowed_origins:
+            allowed_origins.append(full_vercel)
 
 CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", "").strip() or None
 
@@ -157,6 +166,43 @@ def get_authenticated_user_from_token(token: str) -> Optional[Dict[str, Any]]:
         return payload
     except Exception:
         return None
+
+
+def _resolve_cookie_flags(request: Request) -> Dict[str, Any]:
+    """Resolve cookie Secure + SameSite flags for localhost HTTP, Vercel HTTPS proxy, or cross-origin HTTPS."""
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip().lower()
+    is_https = proto == "https"
+    req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
+    origin = (request.headers.get("origin") or "").strip().lower()
+    origin_host = origin.split("://", 1)[1].split("/", 1)[0] if "://" in origin else ""
+    is_cross_site = bool(is_https and origin_host and req_host and origin_host != req_host)
+    return {
+        "httponly": True,
+        "secure": is_https,
+        "samesite": "none" if is_cross_site else "lax",
+        "path": "/",
+    }
+
+
+def set_session_cookie(response: Response, request: Request, token: str) -> None:
+    flags = _resolve_cookie_flags(request)
+    response.set_cookie(
+        key="vedapavitra_session",
+        value=token,
+        max_age=60 * 60 * 24 * 7,
+        **flags,
+    )
+
+
+def clear_session_cookie(response: Response, request: Request) -> None:
+    flags = _resolve_cookie_flags(request)
+    response.delete_cookie(
+        key="vedapavitra_session",
+        path=flags["path"],
+        secure=flags["secure"],
+        httponly=flags["httponly"],
+        samesite=flags["samesite"],
+    )
 
 
 async def require_admin_user(request: Request) -> Dict[str, Any]:
@@ -813,14 +859,7 @@ async def register_user(request: Request, response: Response, payload: Dict[str,
     # Log registration activity
     await log_user_activity(user_id, email, "ACCOUNT_REGISTERED", f"Account registered for {first_name} {last_name}")
 
-    response.set_cookie(
-        key="vedapavitra_session",
-        value=token,
-        httponly=True,
-        max_age=60 * 60 * 24 * 7,
-        samesite="lax",
-        path="/",
-    )
+    set_session_cookie(response, request, token)
 
     safe_user = {
         "id": user_id,
@@ -921,14 +960,7 @@ async def login_user(request: Request, response: Response, payload: Dict[str, An
 
     token = create_jwt_token(user)
 
-    response.set_cookie(
-        key="vedapavitra_session",
-        value=token,
-        httponly=True,
-        max_age=60 * 60 * 24 * 7,
-        samesite="lax",
-        path="/",
-    )
+    set_session_cookie(response, request, token)
 
     safe_user = {
         "id": user.get("id"),
@@ -997,14 +1029,7 @@ async def phone_login_or_register(request: Request, response: Response, payload:
         )
         await log_user_activity(user["id"], user.get("email") or formatted_phone, "USER_LOGIN", f"Signed in via mobile {formatted_phone}")
         token = create_jwt_token(user)
-        response.set_cookie(
-            key="vedapavitra_session",
-            value=token,
-            httponly=True,
-            max_age=60 * 60 * 24 * 7,
-            samesite="lax",
-            path="/",
-        )
+        set_session_cookie(response, request, token)
         return {
             "success": True,
             "message": "Signed in successfully",
@@ -1055,14 +1080,7 @@ async def phone_login_or_register(request: Request, response: Response, payload:
         )
         await log_user_activity(existing_email_user["id"], valid_email, "MOBILE_LINKED", f"Mobile {formatted_phone} linked to account")
         token = create_jwt_token(existing_email_user)
-        response.set_cookie(
-            key="vedapavitra_session",
-            value=token,
-            httponly=True,
-            max_age=60 * 60 * 24 * 7,
-            samesite="lax",
-            path="/",
-        )
+        set_session_cookie(response, request, token)
         return {
             "success": True,
             "message": "Mobile linked and signed in successfully!",
@@ -1128,14 +1146,7 @@ async def phone_login_or_register(request: Request, response: Response, payload:
             asyncio.create_task(send_community_welcome_email(valid_email, sub_token))
 
     token = create_jwt_token(new_user)
-    response.set_cookie(
-        key="vedapavitra_session",
-        value=token,
-        httponly=True,
-        max_age=60 * 60 * 24 * 7,
-        samesite="lax",
-        path="/",
-    )
+    set_session_cookie(response, request, token)
 
     return {
         "success": True,
@@ -1215,8 +1226,8 @@ async def get_current_user(request: Request):
 
 
 @app.post("/api/auth/logout")
-async def logout_user(response: Response):
-    response.delete_cookie(key="vedapavitra_session", path="/")
+async def logout_user(request: Request, response: Response):
+    clear_session_cookie(response, request)
     return {"success": True, "message": "Logged out successfully"}
 
 
@@ -1510,11 +1521,75 @@ async def update_user_status(user_id: str, payload: Dict[str, Any] = Body(...), 
 
 @app.patch("/api/admin/users/{user_id}/role")
 async def update_user_role(user_id: str, payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
-    new_role = payload.get("role", "CUSTOMER")
-    res = await users_col.update_one({"id": user_id}, {"$set": {"role": new_role, "updatedAt": datetime.now(timezone.utc).isoformat()}})
-    if res.matched_count == 0:
+    new_role = (payload.get("role") or "CUSTOMER").strip().upper()
+    if new_role not in ("CUSTOMER", "ADMIN", "SUPER_ADMIN"):
+        raise HTTPException(status_code=400, detail="Invalid role specified")
+
+    target_user = await users_col.find_one({"id": user_id})
+    if not target_user:
         raise HTTPException(status_code=404, detail="User not found")
-    await log_user_activity(user_id, "", "ROLE_UPDATED", f"Devotee role updated to {new_role}")
+
+    # Require explicit administrator password verification before granting Admin / Super Admin role
+    if new_role in ("ADMIN", "SUPER_ADMIN"):
+        admin_password = (payload.get("adminPassword") or "").strip()
+        if not admin_password:
+            raise HTTPException(
+                status_code=400,
+                detail="Administrator password is required to make any user a Store Admin.",
+            )
+
+        acting_admin = None
+        if admin.get("id"):
+            acting_admin = await users_col.find_one({"id": admin["id"]})
+        if not acting_admin and admin.get("email"):
+            acting_admin = await users_col.find_one({"email": admin["email"]})
+        if not acting_admin:
+            acting_admin = await users_col.find_one(
+                {"$or": [{"role": "SUPER_ADMIN"}, {"email": "admin@vedapavitra.com"}]}
+            )
+
+        password_ok = False
+        env_master_pwd = os.getenv("ADMIN_PROMOTION_PASSWORD", "").strip()
+        if env_master_pwd and admin_password == env_master_pwd:
+            password_ok = True
+
+        if not password_ok and acting_admin:
+            pwd_hash = acting_admin.get("passwordHash")
+            if pwd_hash:
+                try:
+                    password_ok = bcrypt.checkpw(admin_password.encode("utf-8"), pwd_hash.encode("utf-8"))
+                except Exception:
+                    password_ok = False
+            if not password_ok and acting_admin.get("password") and acting_admin.get("password") == admin_password:
+                password_ok = True
+
+        # Also check primary SUPER_ADMIN account in case current session is another admin/dev token
+        if not password_ok:
+            super_admin = await users_col.find_one({"email": "admin@vedapavitra.com"})
+            if super_admin:
+                sa_hash = super_admin.get("passwordHash")
+                if sa_hash:
+                    try:
+                        password_ok = bcrypt.checkpw(admin_password.encode("utf-8"), sa_hash.encode("utf-8"))
+                    except Exception:
+                        password_ok = False
+                if not password_ok and super_admin.get("password") and super_admin.get("password") == admin_password:
+                    password_ok = True
+
+        if not password_ok:
+            raise HTTPException(
+                status_code=403,
+                detail="Incorrect administrator password. Admin privilege grant denied.",
+            )
+
+    if target_user.get("email") == "admin@vedapavitra.com" and new_role == "CUSTOMER":
+        raise HTTPException(status_code=400, detail="Primary Store Administrator account cannot be demoted.")
+
+    await users_col.update_one(
+        {"id": user_id},
+        {"$set": {"role": new_role, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+    )
+    await log_user_activity(user_id, target_user.get("email", ""), "ROLE_UPDATED", f"Devotee role updated to {new_role}")
     return {"success": True, "message": f"Devotee role updated to {new_role}"}
 
 
@@ -1881,8 +1956,6 @@ async def get_dashboard_analytics(days: int = 30, admin: Dict[str, Any] = Depend
         for itm in o_items:
             if itm.get("isGiftItem"):
                 continue
-            v_label = itm.get("variantTitle") or ((itm.get("variant") or {}).get("title")) or ""
-            b_name = classify_pack_bucket(v_label)
             qty = int(itm.get("quantity") or 1)
             unit_p = float(
                 itm.get("price")
@@ -1890,6 +1963,18 @@ async def get_dashboard_analytics(days: int = 30, admin: Dict[str, Any] = Depend
                 else (itm.get("unitPrice") if itm.get("unitPrice") is not None else ((itm.get("variant") or {}).get("price") or 0))
             )
             line_rev = float(itm.get("totalPrice") if itm.get("totalPrice") is not None else (itm.get("total") if itm.get("total") is not None else unit_p * qty))
+            if itm.get("isPureCombo") and itm.get("comboItems"):
+                sub_items = itm.get("comboItems") or []
+                per_sub_rev = line_rev / max(1, len(sub_items))
+                for sub in sub_items:
+                    b_name = classify_pack_bucket(sub.get("variantTitle") or "")
+                    pack_buckets[b_name]["unitsSold"] += qty
+                    pack_buckets[b_name]["revenue"] += per_sub_rev
+                    total_pack_units += qty
+                    seen_in_order.add(b_name)
+                continue
+            v_label = itm.get("variantTitle") or ((itm.get("variant") or {}).get("title")) or ""
+            b_name = classify_pack_bucket(v_label)
             pack_buckets[b_name]["unitsSold"] += qty
             pack_buckets[b_name]["revenue"] += line_rev
             total_pack_units += qty
@@ -1936,8 +2021,12 @@ async def get_dashboard_analytics(days: int = 30, admin: Dict[str, Any] = Depend
                 target_dict = other_bundle_groups
 
             if group_key not in target_dict:
-                target_dict[group_key] = {"titles": [], "revenue": 0.0, "offerType": "₹1,099 (+2 Free)" if target_dict is offer_1099_groups else ("₹999 (3 Packs)" if target_dict is offer_999_groups else "Custom Bundle")}
-            target_dict[group_key]["titles"].append(title)
+                target_dict[group_key] = {"titles": [], "revenue": 0.0, "offerType": "₹1,099 (+2 Free)" if target_dict is offer_1099_groups else ("₹999 (3 Packs)" if target_dict is offer_999_groups else (itm.get("bundleName") or "Custom Bundle"))}
+            if itm.get("isPureCombo") and itm.get("comboItems"):
+                for sub in itm.get("comboItems") or []:
+                    target_dict[group_key]["titles"].append(sub.get("title") or "Pack")
+            else:
+                target_dict[group_key]["titles"].append(title)
             target_dict[group_key]["revenue"] += line_rev
 
     combo_stats: Dict[str, Dict[str, Any]] = {}
@@ -2889,6 +2978,7 @@ async def get_site_settings():
             "flatShippingFee": 50,
             "codEnabled": True,
             "ritualQuizEnabled": True,
+            "chatbotEnabled": True,
             "contactPhone": "+91 (0120) 489-7200",
             "contactEmail": "care@vedapavitra.com",
             "whatsappNumber": "919876543210",
@@ -2905,6 +2995,8 @@ async def get_site_settings():
         settings["headerMenus"] = DEFAULT_HEADER_MENUS
     if "ritualQuizEnabled" not in settings:
         settings["ritualQuizEnabled"] = True
+    if "chatbotEnabled" not in settings:
+        settings["chatbotEnabled"] = True
     return clean_mongo_doc(settings)
 
 
@@ -2918,6 +3010,18 @@ async def toggle_ritual_quiz(payload: Dict[str, Any] = Body(...), admin: Dict[st
         upsert=True,
     )
     return {"success": True, "ritualQuizEnabled": enabled}
+
+
+@app.patch("/api/admin/settings/chatbot")
+async def toggle_chatbot(payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
+    """Enable or disable the storefront Sadhna AI Devotional Chatbot widget."""
+    enabled = bool(payload.get("chatbotEnabled", True))
+    await settings_col.update_one(
+        {"id": "site_settings"},
+        {"$set": {"id": "site_settings", "chatbotEnabled": enabled, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    return {"success": True, "chatbotEnabled": enabled}
 
 
 @app.get("/api/admin/settings")
@@ -3198,29 +3302,63 @@ async def create_order(order_data: Dict[str, Any] = Body(...)):
     order_num = f"VP-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
 
     # If items missing or empty, resolve from cart in MongoDB
+    resolved_cart = None
     if not order_data.get("items") or len(order_data.get("items", [])) == 0:
         cart = None
         if order_data.get("cartId"):
             cart = await carts_col.find_one({"id": order_data["cartId"]})
         if not cart and order_data.get("guestToken"):
             cart = await carts_col.find_one({"guestToken": order_data["guestToken"]})
-        
+
         if cart and cart.get("items"):
-            order_data["items"] = cart["items"]
+            sanitized_items, _ = sanitize_cart_items(cart["items"])
+            if not sanitized_items:
+                await carts_col.update_one(
+                    {"_id": cart["_id"]},
+                    {"$set": {"items": [], "updatedAt": now}},
+                )
+                raise HTTPException(
+                    status_code=400,
+                    detail="Free promotional gifts cannot be ordered without purchasing the qualifying offer products.",
+                )
+            cart["items"] = sanitized_items
+            tiers = await get_automated_tiers()
+            order_data["items"] = sanitized_items
             coupon = None
             if cart.get("couponCode"):
                 coupon = await coupons_col.find_one({"code": cart["couponCode"].upper(), "isActive": True})
-            totals = compute_cart_totals(cart, coupon)
+            totals = compute_cart_totals(cart, coupon, automated_tiers=tiers)
             order_data["subtotal"] = totals["subtotal"]
             order_data["discountTotal"] = totals["discountTotal"]
             order_data["shippingTotal"] = totals["shippingTotal"]
             order_data["total"] = totals["grandTotal"]
-            
-            # Clear the cart items
-            await carts_col.update_one(
-                {"_id": cart["_id"]},
-                {"$set": {"items": [], "couponCode": None, "updatedAt": now}}
+            order_data["appliedCoupon"] = cart.get("couponCode")
+            resolved_cart = cart
+
+    # Strictly enforce that an order must contain qualifying paid items (prevents ordering only ₹0 free gifts)
+    sanitized_order_items, _ = sanitize_cart_items(order_data.get("items") or [])
+    order_data["items"] = sanitized_order_items
+    has_paid_item = any(
+        not it.get("isGiftItem") and float(it.get("price") or ((it.get("variant") or {}).get("price") or 0)) > 0
+        for it in sanitized_order_items
+    )
+    if not sanitized_order_items or not has_paid_item or float(order_data.get("total") or 0) <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Promotional free gifts can only be ordered together with qualifying paid combo items.",
+        )
+
+    if resolved_cart:
+        if resolved_cart.get("couponCode"):
+            await coupons_col.update_one(
+                {"code": resolved_cart["couponCode"].upper()},
+                {"$inc": {"usageCount": 1}},
             )
+        # Clear the cart items once order validation succeeds
+        await carts_col.update_one(
+            {"_id": resolved_cart["_id"]},
+            {"$set": {"items": [], "couponCode": None, "updatedAt": now}},
+        )
 
     order_data["id"] = f"ord-{uuid.uuid4().hex[:8]}"
     order_data["orderNumber"] = order_num
@@ -3264,8 +3402,17 @@ async def create_order(order_data: Dict[str, Any] = Body(...)):
     # Decrement inventory stock in MongoDB & create active Subscriptions if subscribed
     items = order_data.get("items", [])
     for itm in items:
-        p_id = itm.get("productId")
         qty = max(1, min(999, int(itm.get("quantity") or 1)))
+        if itm.get("isPureCombo") and itm.get("comboItems"):
+            for sub in itm.get("comboItems") or []:
+                sub_pid = sub.get("productId")
+                if sub_pid:
+                    await products_col.update_one(
+                        {"id": sub_pid},
+                        {"$inc": {"inventoryQuantity": -qty, "totalSold": qty}},
+                    )
+            continue
+        p_id = itm.get("productId")
         if p_id:
             await products_col.update_one(
                 {"id": p_id},
@@ -3552,25 +3699,222 @@ async def get_admin_promotions(admin: Dict[str, Any] = Depends(require_admin_use
 
 @app.post("/api/admin/promotions")
 async def create_promotion(data: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
+    code = (data.get("code") or "").strip().upper()
+    if not code:
+        raise HTTPException(status_code=400, detail="Coupon code is required")
+    existing = await coupons_col.find_one({"code": code})
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Coupon code {code} already exists")
     new_id = f"cpn-{uuid.uuid4().hex[:8]}"
-    data["id"] = new_id
-    data["code"] = (data.get("code") or "").strip().upper()
-    data["isActive"] = data.get("isActive", True)
-    data["usageCount"] = 0
-    data["createdAt"] = datetime.now(timezone.utc).isoformat()
-    await coupons_col.insert_one(data)
+    doc = {
+        "id": new_id,
+        "code": code,
+        "discountType": (data.get("discountType") or data.get("type") or "PERCENTAGE").upper(),
+        "value": max(0, float(data.get("value") or 0)),
+        "minCartValue": max(0, float(data.get("minCartValue") or data.get("minOrderValue") or 0)),
+        "maxDiscount": max(0, float(data.get("maxDiscount") or 0)),
+        "description": (data.get("description") or "").strip(),
+        "isActive": bool(data.get("isActive", True)),
+        "usageCount": 0,
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    await coupons_col.insert_one(doc)
     created = await coupons_col.find_one({"id": new_id})
-    if data.get("isActive", True) and data.get("code"):
+    if doc.get("isActive", True):
         asyncio.create_task(
             notify_subscribers_of_addition(
                 event_type="NEW_OFFER",
-                title=data.get("description") or f"Special Offer Code: {data['code']}",
-                subtitle=f"Use coupon code {data['code']} on your next VedaPavitra order.",
+                title=doc.get("description") or f"Special Offer Code: {code}",
+                subtitle=f"Use coupon code {code} on your next VedaPavitra order.",
                 relative_path="/collections/bestsellers",
-                coupon_code=data["code"],
+                coupon_code=code,
             )
         )
     return {"success": True, "coupon": clean_mongo_doc(created)}
+
+
+@app.put("/api/admin/promotions/{coupon_id}")
+async def update_admin_promotion(
+    coupon_id: str,
+    payload: Dict[str, Any] = Body(...),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    existing = await coupons_col.find_one({"$or": [{"id": coupon_id}, {"code": coupon_id.upper()}]})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Coupon not found")
+
+    code = (payload.get("code") or existing.get("code") or "").strip().upper()
+    if not code:
+        raise HTTPException(status_code=400, detail="Coupon code cannot be empty")
+    if code != existing.get("code"):
+        dup = await coupons_col.find_one({"code": code, "id": {"$ne": existing.get("id")}})
+        if dup:
+            raise HTTPException(status_code=400, detail=f"Another coupon with code {code} already exists")
+
+    updates = {
+        "code": code,
+        "discountType": (payload.get("discountType") or existing.get("discountType") or "PERCENTAGE").upper(),
+        "value": max(0, float(payload.get("value", existing.get("value", 0)))),
+        "minCartValue": max(0, float(payload.get("minCartValue", existing.get("minCartValue", 0)) or 0)),
+        "maxDiscount": max(0, float(payload.get("maxDiscount", existing.get("maxDiscount", 0)) or 0)),
+        "description": (payload.get("description") if "description" in payload else existing.get("description", "")).strip(),
+        "isActive": bool(payload.get("isActive", existing.get("isActive", True))),
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    await coupons_col.update_one({"_id": existing["_id"]}, {"$set": updates})
+    updated = await coupons_col.find_one({"_id": existing["_id"]})
+    return {"success": True, "coupon": clean_mongo_doc(updated)}
+
+
+@app.delete("/api/admin/promotions/{coupon_id}")
+async def delete_admin_promotion(coupon_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
+    res = await coupons_col.delete_one({"$or": [{"id": coupon_id}, {"code": coupon_id.upper()}]})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Coupon not found")
+    return {"success": True, "message": "Coupon deleted successfully"}
+
+
+# ==============================================================================
+# Automated Free Gift Tiers & Shipping Rules API (CRUD, Toggle, Delete)
+# ==============================================================================
+DEFAULT_AUTOMATED_TIERS = [
+    {
+        "id": "tier-free-gift-1",
+        "tierType": "FREE_GIFT",
+        "badgeLabel": "Tier 1 Gift",
+        "title": "Royal Mysore Sandalwood Discovery Trial Pack",
+        "giftProductId": "prod-mysore-sandalwood",
+        "giftImageUrl": "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=400&q=80",
+        "minSpend": 599,
+        "flatFee": 0,
+        "statusLabel": "Auto-Injected",
+        "isEnabled": True,
+    },
+    {
+        "id": "tier-free-shipping",
+        "tierType": "FREE_SHIPPING",
+        "badgeLabel": "Free Shipping Rule",
+        "title": "100% Free Express Delivery",
+        "giftProductId": "",
+        "giftImageUrl": "",
+        "minSpend": 499,
+        "flatFee": 50,
+        "statusLabel": "Pan-India",
+        "isEnabled": True,
+    },
+]
+
+
+async def get_automated_tiers() -> List[Dict[str, Any]]:
+    doc = await settings_col.find_one({"id": "automated_gift_tiers"})
+    if not doc or not isinstance(doc.get("tiers"), list):
+        seed_doc = {
+            "id": "automated_gift_tiers",
+            "tiers": [dict(t) for t in DEFAULT_AUTOMATED_TIERS],
+            "updatedAt": datetime.now(timezone.utc).isoformat(),
+        }
+        await settings_col.update_one({"id": "automated_gift_tiers"}, {"$set": seed_doc}, upsert=True)
+        return [dict(t) for t in DEFAULT_AUTOMATED_TIERS]
+    return clean_mongo_value(doc["tiers"])
+
+
+async def save_automated_tiers(tiers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    await settings_col.update_one(
+        {"id": "automated_gift_tiers"},
+        {"$set": {"id": "automated_gift_tiers", "tiers": tiers, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    return clean_mongo_value(tiers)
+
+
+@app.get("/api/automated-tiers")
+async def get_public_automated_tiers():
+    tiers = await get_automated_tiers()
+    return {"success": True, "tiers": [t for t in tiers if t.get("isEnabled") is not False]}
+
+
+@app.get("/api/admin/automated-tiers")
+async def get_admin_automated_tiers(admin: Dict[str, Any] = Depends(require_admin_user)):
+    tiers = await get_automated_tiers()
+    return {"success": True, "tiers": tiers}
+
+
+@app.post("/api/admin/automated-tiers")
+async def create_admin_automated_tier(payload: Dict[str, Any] = Body(...), admin: Dict[str, Any] = Depends(require_admin_user)):
+    tiers = await get_automated_tiers()
+    tier_type = (payload.get("tierType") or "FREE_GIFT").upper()
+    new_tier = {
+        "id": f"tier-{uuid.uuid4().hex[:8]}",
+        "tierType": tier_type if tier_type in ("FREE_GIFT", "FREE_SHIPPING") else "FREE_GIFT",
+        "badgeLabel": (payload.get("badgeLabel") or ("Free Shipping Rule" if tier_type == "FREE_SHIPPING" else "Bonus Gift Tier")).strip(),
+        "title": (payload.get("title") or "Sacred Automated Reward").strip(),
+        "giftProductId": (payload.get("giftProductId") or "").strip(),
+        "giftImageUrl": (payload.get("giftImageUrl") or "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=400&q=80").strip(),
+        "minSpend": max(1, round(float(payload.get("minSpend") or 499))),
+        "flatFee": max(0, round(float(payload.get("flatFee") or 0))),
+        "statusLabel": (payload.get("statusLabel") or ("Pan-India" if tier_type == "FREE_SHIPPING" else "Auto-Injected")).strip(),
+        "isEnabled": bool(payload.get("isEnabled", True)),
+    }
+    tiers.append(new_tier)
+    await save_automated_tiers(tiers)
+    return {"success": True, "tier": new_tier, "tiers": tiers}
+
+
+@app.put("/api/admin/automated-tiers/{tier_id}")
+async def update_admin_automated_tier(
+    tier_id: str,
+    payload: Dict[str, Any] = Body(...),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    tiers = await get_automated_tiers()
+    updated_tier = None
+    for idx, t in enumerate(tiers):
+        if t.get("id") == tier_id:
+            tier_type = (payload.get("tierType") or t.get("tierType") or "FREE_GIFT").upper()
+            updated_tier = {
+                **t,
+                "tierType": tier_type if tier_type in ("FREE_GIFT", "FREE_SHIPPING") else "FREE_GIFT",
+                "badgeLabel": (payload.get("badgeLabel") or t.get("badgeLabel") or "").strip(),
+                "title": (payload.get("title") or t.get("title") or "").strip(),
+                "giftProductId": (payload.get("giftProductId") if "giftProductId" in payload else t.get("giftProductId", "")).strip(),
+                "giftImageUrl": (payload.get("giftImageUrl") if "giftImageUrl" in payload else t.get("giftImageUrl", "")).strip(),
+                "minSpend": max(1, round(float(payload.get("minSpend", t.get("minSpend", 499))))),
+                "flatFee": max(0, round(float(payload.get("flatFee", t.get("flatFee", 0))))),
+                "statusLabel": (payload.get("statusLabel") or t.get("statusLabel") or "").strip(),
+                "isEnabled": bool(payload.get("isEnabled", t.get("isEnabled", True))),
+            }
+            tiers[idx] = updated_tier
+            break
+    if not updated_tier:
+        raise HTTPException(status_code=404, detail="Automated tier not found")
+    await save_automated_tiers(tiers)
+    return {"success": True, "tier": updated_tier, "tiers": tiers}
+
+
+@app.patch("/api/admin/automated-tiers/{tier_id}/toggle")
+async def toggle_admin_automated_tier(tier_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
+    tiers = await get_automated_tiers()
+    toggled = None
+    for idx, t in enumerate(tiers):
+        if t.get("id") == tier_id:
+            tiers[idx] = {**t, "isEnabled": not bool(t.get("isEnabled", True))}
+            toggled = tiers[idx]
+            break
+    if not toggled:
+        raise HTTPException(status_code=404, detail="Automated tier not found")
+    await save_automated_tiers(tiers)
+    return {"success": True, "tier": toggled, "tiers": tiers}
+
+
+@app.delete("/api/admin/automated-tiers/{tier_id}")
+async def delete_admin_automated_tier(tier_id: str, admin: Dict[str, Any] = Depends(require_admin_user)):
+    tiers = await get_automated_tiers()
+    next_tiers = [t for t in tiers if t.get("id") != tier_id]
+    if len(next_tiers) == len(tiers):
+        raise HTTPException(status_code=404, detail="Automated tier not found")
+    await save_automated_tiers(next_tiers)
+    return {"success": True, "tiers": next_tiers, "message": "Automated tier deleted"}
 
 
 @app.patch("/api/admin/promotions")
@@ -4126,33 +4470,217 @@ async def update_admin_policies(
 
 
 
-def compute_cart_totals(cart_doc: Dict[str, Any], coupon: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def sanitize_cart_items(items: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], bool]:
+    """Ensure free promotional gifts cannot exist unless paired with their full qualifying paid combo items."""
+    if not items:
+        return [], False
+
+    bundle_paid_counts: Dict[str, int] = {}
+    bundle_paid_totals: Dict[str, float] = {}
+    bundle_required_counts: Dict[str, int] = {}
+
+    for it in items:
+        if it.get("isGiftItem"):
+            continue
+        price_val = float(it.get("price") or ((it.get("variant") or {}).get("price") or 0))
+        qty_val = max(0, int(it.get("quantity") or 0))
+        b_id = it.get("bundleId")
+        if b_id and price_val > 0 and qty_val > 0:
+            bundle_paid_counts[b_id] = bundle_paid_counts.get(b_id, 0) + qty_val
+            bundle_paid_totals[b_id] = bundle_paid_totals.get(b_id, 0.0) + (price_val * qty_val)
+            req_n = int(it.get("requiredCount") or (len(it.get("comboItems") or []) if it.get("isPureCombo") else 3))
+            bundle_required_counts[b_id] = max(1, req_n)
+
+    cleaned: List[Dict[str, Any]] = []
+    changed = False
+
+    for it in items:
+        price_val = float(it.get("price") or ((it.get("variant") or {}).get("price") or 0))
+        qty_val = int(it.get("quantity") or 0)
+        if qty_val <= 0:
+            changed = True
+            continue
+
+        if it.get("isPureCombo"):
+            sub_items = it.get("comboItems") or []
+            req_n = int(it.get("requiredCount") or len(sub_items) or 3)
+            if price_val <= 0 or len(sub_items) < req_n:
+                changed = True
+                continue
+            cleaned.append(it)
+            continue
+
+        if it.get("isGiftItem"):
+            b_id = it.get("bundleId")
+            req_n = bundle_required_counts.get(b_id or "", 3)
+            if (
+                b_id
+                and bundle_paid_counts.get(b_id, 0) >= req_n
+                and bundle_paid_totals.get(b_id, 0.0) > 0
+            ):
+                cleaned.append(it)
+            else:
+                changed = True
+            continue
+
+        if price_val <= 0:
+            changed = True
+            continue
+
+        cleaned.append(it)
+
+    return cleaned, changed
+
+
+def compute_cart_totals(
+    cart_doc: Dict[str, Any],
+    coupon: Optional[Dict[str, Any]] = None,
+    automated_tiers: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     items = cart_doc.get("items", [])
-    subtotal = sum(item.get("price", 0) * item.get("quantity", 1) for item in items)
-    
+    subtotal = sum(
+        float(item.get("price") or 0) * max(0, int(item.get("quantity") or 1))
+        for item in items
+        if not item.get("isGiftItem")
+    )
+
     discount_total = 0
     if coupon and subtotal > 0:
-        c_type = coupon.get("type", "PERCENTAGE")
-        c_val = coupon.get("value", 10)
-        min_order = coupon.get("minOrderValue", 0)
+        c_type = (coupon.get("discountType") or coupon.get("type") or "PERCENTAGE").upper()
+        c_val = float(coupon.get("value") or 0)
+        min_order = float(coupon.get("minCartValue") or coupon.get("minOrderValue") or 0)
+        max_disc = float(coupon.get("maxDiscount") or 0)
         if subtotal >= min_order:
             if c_type == "PERCENTAGE":
-                discount_total = round((subtotal * c_val) / 100)
+                raw_disc = round((subtotal * c_val) / 100)
+                discount_total = min(raw_disc, max_disc) if max_disc > 0 else raw_disc
             else:
                 discount_total = min(subtotal, c_val)
-                
-    shipping_total = 0 if subtotal >= 499 or subtotal == 0 else 50
-    grand_total = max(0, subtotal - discount_total + shipping_total)
-    
+            discount_total = max(0, round(min(subtotal, discount_total)))
+
+    active_tiers = [t for t in (automated_tiers or []) if t.get("isEnabled") is not False]
+    shipping_tiers = sorted(
+        [t for t in active_tiers if t.get("tierType") == "FREE_SHIPPING"],
+        key=lambda x: float(x.get("minSpend") or 0),
+    )
+    gift_tiers = sorted(
+        [t for t in active_tiers if t.get("tierType") == "FREE_GIFT"],
+        key=lambda x: float(x.get("minSpend") or 0),
+    )
+
+    shipping_rule = shipping_tiers[0] if shipping_tiers else None
+    shipping_threshold = int(round(float(shipping_rule.get("minSpend") or 0))) if shipping_rule else 0
+    flat_fee = int(round(float(shipping_rule.get("flatFee") or 0))) if shipping_rule else 0
+
+    if subtotal == 0:
+        shipping_total = 0
+    elif shipping_rule:
+        shipping_total = 0 if subtotal >= shipping_threshold else flat_fee
+    else:
+        shipping_total = 0
+
+    next_gift_tier = next((t for t in gift_tiers if subtotal < float(t.get("minSpend") or 0)), None)
+    top_gift_tier = gift_tiers[0] if gift_tiers else None
+    active_gift_threshold = int(round(float((next_gift_tier or top_gift_tier).get("minSpend") or 0))) if (next_gift_tier or top_gift_tier) else 0
+    active_gift_title = (next_gift_tier or top_gift_tier or {}).get("title") or ""
+
+    grand_total = max(0, round(subtotal - discount_total + shipping_total))
+
     return {
         "subtotal": subtotal,
         "discountTotal": discount_total,
         "shippingTotal": shipping_total,
         "taxTotal": 0,
         "grandTotal": grand_total,
-        "freeShippingThreshold": 499,
-        "amountNeededForFreeShipping": max(0, 499 - subtotal),
+        "hasShippingRule": bool(shipping_rule),
+        "freeShippingThreshold": shipping_threshold,
+        "amountNeededForFreeShipping": max(0, shipping_threshold - subtotal) if shipping_rule else 0,
+        "hasGiftRule": bool(gift_tiers),
+        "freeGiftThreshold": active_gift_threshold,
+        "freeGiftTitle": active_gift_title,
+        "amountNeededForGift": max(0, active_gift_threshold - subtotal) if gift_tiers else 0,
     }
+
+
+def reconcile_automated_gifts_with_tiers(
+    items: List[Dict[str, Any]],
+    automated_tiers: List[Dict[str, Any]],
+) -> tuple[List[Dict[str, Any]], bool]:
+    """Attach enabled FREE_GIFT tier rewards when paid subtotal qualifies; strip otherwise."""
+    non_auto_items = [it for it in items if not it.get("isAutomatedGift")]
+    had_auto_before = len(non_auto_items) != len(items)
+
+    paid_subtotal = sum(
+        float(it.get("price") or ((it.get("variant") or {}).get("price") or 0)) * max(0, int(it.get("quantity") or 1))
+        for it in non_auto_items
+        if not it.get("isGiftItem")
+    )
+
+    active_gift_tiers = [
+        t for t in automated_tiers
+        if t.get("isEnabled") is not False and t.get("tierType") == "FREE_GIFT"
+    ]
+
+    qualified_gifts: List[Dict[str, Any]] = []
+    if paid_subtotal > 0:
+        for t in active_gift_tiers:
+            min_spend = float(t.get("minSpend") or 0)
+            if paid_subtotal >= min_spend:
+                gift_img = t.get("giftImageUrl") or "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=400&q=80"
+                gift_title = t.get("title") or "Sacred Free Gift"
+                qualified_gifts.append({
+                    "id": f"autogift-{t.get('id')}",
+                    "productId": t.get("giftProductId") or t.get("id"),
+                    "variantId": "auto-gift",
+                    "title": gift_title,
+                    "variantTitle": f"{t.get('badgeLabel') or 'Gift Tier'} • Orders ₹{int(min_spend)}+",
+                    "price": 0,
+                    "originalPrice": 0,
+                    "image": gift_img,
+                    "quantity": 1,
+                    "total": 0,
+                    "isGiftItem": True,
+                    "isAutomatedGift": True,
+                    "autoTierId": t.get("id"),
+                    "product": {
+                        "id": t.get("giftProductId") or t.get("id"),
+                        "title": gift_title,
+                        "images": [{"url": gift_img}],
+                    },
+                    "variant": {
+                        "id": "auto-gift",
+                        "title": f"{t.get('badgeLabel') or 'Gift Tier'} • Orders ₹{int(min_spend)}+",
+                        "price": 0,
+                        "image": gift_img,
+                    },
+                })
+
+    next_items = non_auto_items + qualified_gifts
+    old_auto_ids = [it.get("id") for it in items if it.get("isAutomatedGift")]
+    new_auto_ids = [it.get("id") for it in qualified_gifts]
+    changed = had_auto_before != bool(qualified_gifts) or old_auto_ids != new_auto_ids
+    return next_items, changed
+
+
+async def build_cart_response_data(guest_token: str) -> Dict[str, Any]:
+    cart = await get_or_create_cart(guest_token)
+    tiers = await get_automated_tiers()
+    sanitized, ch1 = sanitize_cart_items(cart.get("items") or [])
+    reconciled, ch2 = reconcile_automated_gifts_with_tiers(sanitized, tiers)
+    if ch1 or ch2:
+        await carts_col.update_one(
+            {"guestToken": guest_token},
+            {"$set": {"items": reconciled, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+        )
+        cart["items"] = reconciled
+    clean_cart = clean_mongo_doc(cart)
+    if clean_cart.get("couponCode") and not clean_cart.get("appliedCoupon"):
+        clean_cart["appliedCoupon"] = clean_cart.get("couponCode")
+    coupon = None
+    if clean_cart.get("couponCode"):
+        coupon = await coupons_col.find_one({"code": clean_cart["couponCode"].upper(), "isActive": True})
+    totals = compute_cart_totals(clean_cart, coupon, automated_tiers=tiers)
+    return {"cart": clean_cart, "totals": totals}
 
 
 async def get_or_create_cart(guest_token: str) -> Dict[str, Any]:
@@ -4168,17 +4696,21 @@ async def get_or_create_cart(guest_token: str) -> Dict[str, Any]:
         }
         await carts_col.insert_one(new_cart)
         cart = await carts_col.find_one({"guestToken": guest_token})
+    else:
+        sanitized, changed = sanitize_cart_items(cart.get("items") or [])
+        if changed:
+            await carts_col.update_one(
+                {"guestToken": guest_token},
+                {"$set": {"items": sanitized, "updatedAt": datetime.now(timezone.utc).isoformat()}},
+            )
+            cart["items"] = sanitized
     return clean_mongo_doc(cart)
 
 
 @app.get("/api/cart")
 async def get_cart(guestToken: str = Query("gt_guest", alias="guestToken")):
-    cart = await get_or_create_cart(guestToken)
-    coupon = None
-    if cart.get("couponCode"):
-        coupon = await coupons_col.find_one({"code": cart["couponCode"].upper(), "isActive": True})
-    totals = compute_cart_totals(cart, coupon)
-    return {"success": True, "data": {"cart": cart, "totals": totals}}
+    data = await build_cart_response_data(guestToken)
+    return {"success": True, "data": data}
 
 
 @app.post("/api/cart/items")
@@ -4283,13 +4815,7 @@ async def add_cart_item(data: Dict[str, Any] = Body(...)):
         {"guestToken": guest_token},
         {"$set": {"items": items, "updatedAt": datetime.now(timezone.utc).isoformat()}}
     )
-    cart = await carts_col.find_one({"guestToken": guest_token})
-    clean_cart = clean_mongo_doc(cart)
-    coupon = None
-    if clean_cart.get("couponCode"):
-        coupon = await coupons_col.find_one({"code": clean_cart["couponCode"].upper(), "isActive": True})
-    totals = compute_cart_totals(clean_cart, coupon)
-    return {"success": True, "data": {"cart": clean_cart, "totals": totals}}
+    return {"success": True, "data": await build_cart_response_data(guest_token)}
 
 
 @app.patch("/api/cart/items/{item_id}")
@@ -4302,26 +4828,28 @@ async def update_cart_item(item_id: str, data: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=404, detail="Cart not found")
 
     items = cart.get("items", [])
+    target_item = next((it for it in items if it.get("id") == item_id), None)
     if quantity <= 0:
-        items = [it for it in items if it.get("id") != item_id]
+        if target_item and target_item.get("bundleId"):
+            target_bundle_id = target_item.get("bundleId")
+            items = [it for it in items if it.get("bundleId") != target_bundle_id]
+        else:
+            items = [it for it in items if it.get("id") != item_id]
     else:
         for it in items:
             if it.get("id") == item_id:
                 it["quantity"] = quantity
-                it["total"] = it["price"] * quantity
+                unit_p = float(it.get("price") or ((it.get("variant") or {}).get("price") or 0))
+                it["total"] = unit_p * quantity
                 break
+
+    items, _ = sanitize_cart_items(items)
 
     await carts_col.update_one(
         {"guestToken": guest_token},
         {"$set": {"items": items, "updatedAt": datetime.now(timezone.utc).isoformat()}}
     )
-    cart = await carts_col.find_one({"guestToken": guest_token})
-    clean_cart = clean_mongo_doc(cart)
-    coupon = None
-    if clean_cart.get("couponCode"):
-        coupon = await coupons_col.find_one({"code": clean_cart["couponCode"].upper(), "isActive": True})
-    totals = compute_cart_totals(clean_cart, coupon)
-    return {"success": True, "data": {"cart": clean_cart, "totals": totals}}
+    return {"success": True, "data": await build_cart_response_data(guest_token)}
 
 
 @app.delete("/api/cart/items/{item_id}")
@@ -4330,18 +4858,19 @@ async def remove_cart_item(item_id: str, guestToken: str = Query("gt_guest", ali
     if not cart:
         raise HTTPException(status_code=404, detail="Cart not found")
 
-    items = [it for it in cart.get("items", []) if it.get("id") != item_id]
+    raw_items = cart.get("items", [])
+    target_item = next((it for it in raw_items if it.get("id") == item_id), None)
+    if target_item and target_item.get("bundleId"):
+        target_bundle_id = target_item.get("bundleId")
+        items = [it for it in raw_items if it.get("bundleId") != target_bundle_id]
+    else:
+        items = [it for it in raw_items if it.get("id") != item_id]
+    items, _ = sanitize_cart_items(items)
     await carts_col.update_one(
         {"guestToken": guestToken},
         {"$set": {"items": items, "updatedAt": datetime.now(timezone.utc).isoformat()}}
     )
-    cart = await carts_col.find_one({"guestToken": guestToken})
-    clean_cart = clean_mongo_doc(cart)
-    coupon = None
-    if clean_cart.get("couponCode"):
-        coupon = await coupons_col.find_one({"code": clean_cart["couponCode"].upper(), "isActive": True})
-    totals = compute_cart_totals(clean_cart, coupon)
-    return {"success": True, "data": {"cart": clean_cart, "totals": totals}}
+    return {"success": True, "data": await build_cart_response_data(guestToken)}
 
 
 @app.post("/api/cart/coupon")
@@ -4355,14 +4884,20 @@ async def apply_coupon(data: Dict[str, Any] = Body(...)):
     if not coupon:
         raise HTTPException(status_code=400, detail="Invalid or expired coupon code")
 
+    current_data = await build_cart_response_data(guest_token)
+    subtotal = float(current_data["totals"].get("subtotal") or 0)
+    min_order = float(coupon.get("minCartValue") or coupon.get("minOrderValue") or 0)
+    if subtotal < min_order:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Minimum cart subtotal of ₹{int(min_order)} is required for {code}.",
+        )
+
     await carts_col.update_one(
         {"guestToken": guest_token},
         {"$set": {"couponCode": code, "updatedAt": datetime.now(timezone.utc).isoformat()}}
     )
-    cart = await carts_col.find_one({"guestToken": guest_token})
-    clean_cart = clean_mongo_doc(cart)
-    totals = compute_cart_totals(clean_cart, coupon)
-    return {"success": True, "data": {"cart": clean_cart, "totals": totals}}
+    return {"success": True, "data": await build_cart_response_data(guest_token)}
 
 
 @app.delete("/api/cart/coupon")
@@ -4371,10 +4906,7 @@ async def remove_coupon(guestToken: str = Query("gt_guest", alias="guestToken"))
         {"guestToken": guestToken},
         {"$set": {"couponCode": None, "updatedAt": datetime.now(timezone.utc).isoformat()}}
     )
-    cart = await carts_col.find_one({"guestToken": guestToken})
-    clean_cart = clean_mongo_doc(cart)
-    totals = compute_cart_totals(clean_cart, None)
-    return {"success": True, "data": {"cart": clean_cart, "totals": totals}}
+    return {"success": True, "data": await build_cart_response_data(guestToken)}
 
 
 @app.delete("/api/cart")
@@ -4383,10 +4915,7 @@ async def clear_cart(guestToken: str = Query("gt_guest", alias="guestToken")):
         {"guestToken": guestToken},
         {"$set": {"items": [], "couponCode": None, "updatedAt": datetime.now(timezone.utc).isoformat()}}
     )
-    cart = await carts_col.find_one({"guestToken": guestToken})
-    clean_cart = clean_mongo_doc(cart)
-    totals = compute_cart_totals(clean_cart, None)
-    return {"success": True, "data": {"cart": clean_cart, "totals": totals}}
+    return {"success": True, "data": await build_cart_response_data(guestToken)}
 
 
 @app.post("/api/cart/bundle")
@@ -4437,17 +4966,10 @@ async def add_cart_bundle(data: Dict[str, Any] = Body(...)):
         {"guestToken": guest_token},
         {"$set": {"items": cart_items, "updatedAt": datetime.now(timezone.utc).isoformat()}}
     )
-
-    updated_cart = await carts_col.find_one({"guestToken": guest_token})
-    clean_cart = clean_mongo_doc(updated_cart)
-    coupon = None
-    if clean_cart.get("couponCode"):
-        coupon = await coupons_col.find_one({"code": clean_cart["couponCode"].upper(), "isActive": True})
-    totals = compute_cart_totals(clean_cart, coupon)
     return {
         "success": True,
         "message": f"Complete {bundle_name} added to cart with {int(discount_percent)}% bundle savings!",
-        "data": {"cart": clean_cart, "totals": totals}
+        "data": await build_cart_response_data(guest_token),
     }
 
 
@@ -4756,6 +5278,10 @@ RAG_KNOWLEDGE_CORPUS = [
 
 @app.post("/api/chat/ask")
 async def chat_rag_ask(payload: Dict[str, Any] = Body(...)):
+    settings_doc = await settings_col.find_one({"id": "site_settings"})
+    if settings_doc and settings_doc.get("chatbotEnabled") is False:
+        raise HTTPException(status_code=403, detail="Sadhna AI Chatbot is currently disabled by administrator.")
+
     query = (payload.get("query") or "").strip()
     context = (payload.get("context") or "").strip()
 
@@ -4978,6 +5504,65 @@ async def get_admin_permanent_offers(admin: Dict[str, Any] = Depends(require_adm
     return {"success": True, "offers": offers}
 
 
+@app.post("/api/admin/permanent-offers")
+async def create_admin_permanent_offer(
+    payload: Dict[str, Any] = Body(...),
+    admin: Dict[str, Any] = Depends(require_admin_user),
+):
+    await ensure_permanent_offers_seeded()
+    bundle_price = max(1, round(float(payload.get("bundlePrice", 999))))
+    required_count = max(1, min(10, int(payload.get("requiredCount", 3))))
+    allow_free = bool(payload.get("allowFreeGifts", False))
+
+    cleaned_free_items = []
+    if allow_free:
+        for idx, fg in enumerate((payload.get("freeItems") or [])[:4]):
+            if not isinstance(fg, dict):
+                continue
+            gift_img = (fg.get("imageUrl") or fg.get("image") or "https://images.unsplash.com/photo-1615397349754-cfa2066a298e?auto=format&fit=crop&w=400&q=80").strip()
+            cleaned_free_items.append({
+                "id": fg.get("id") or f"free-gift-{idx + 1}",
+                "title": (fg.get("title") or f"Complimentary Gift #{idx + 1}").strip(),
+                "subtitle": (fg.get("subtitle") or "Free").strip(),
+                "imageUrl": gift_img,
+                "image": gift_img,
+                "productId": (fg.get("productId") or "").strip(),
+                "variantId": (fg.get("variantId") or "").strip(),
+            })
+
+    heading_val = (payload.get("title") or payload.get("modalHeading") or f"Any {required_count} packs for ₹{bundle_price}").strip()
+    subtitle_val = (payload.get("subtitle") or payload.get("modalSubheading") or (f"Pick any {required_count} packs + complimentary gifts" if allow_free else f"Pick any {required_count} packs flat ₹{bundle_price}")).strip()
+    bar_label_val = (payload.get("barLabel") or payload.get("barText") or heading_val).strip()
+    bar_sub_val = (payload.get("barSublabel") or payload.get("barSubtext") or subtitle_val).strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    offer_id = f"poff-{uuid.uuid4().hex[:8]}"
+
+    doc = {
+        "id": offer_id,
+        "title": heading_val,
+        "subtitle": subtitle_val,
+        "barLabel": bar_label_val,
+        "barText": bar_label_val,
+        "barSublabel": bar_sub_val,
+        "barSubtext": bar_sub_val,
+        "ctaText": (payload.get("ctaText") or f"Choose my {required_count}").strip(),
+        "modalHeading": heading_val,
+        "modalSubheading": subtitle_val,
+        "requiredCount": required_count,
+        "bundlePrice": bundle_price,
+        "allowFreeGifts": allow_free,
+        "isEnabled": bool(payload.get("isEnabled", True)),
+        "freeItems": cleaned_free_items,
+        "eligibleCategoryIds": [str(x) for x in (payload.get("eligibleCategoryIds") or [])],
+        "eligibleProductIds": [str(x) for x in (payload.get("eligibleProductIds") or [])],
+        "createdAt": now_iso,
+        "updatedAt": now_iso,
+    }
+    await permanent_offers_col.insert_one(doc)
+    saved = await permanent_offers_col.find_one({"id": offer_id})
+    return {"success": True, "offer": _normalize_permanent_offer(clean_mongo_doc(saved))}
+
+
 @app.put("/api/admin/permanent-offers/{offer_id}")
 async def update_admin_permanent_offer(
     offer_id: str,
@@ -5100,96 +5685,86 @@ async def add_permanent_offer_to_cart(payload: Dict[str, Any] = Body(...)):
         chosen_var = next((v for v in variants if v.get("id") == vid), None) or (variants[0] if variants else {})
         resolved.append((prod_doc, chosen_var))
 
-    # Server-enforced fixed bundle price split evenly across N items so sum == offer.bundlePrice
+    # Server-enforced atomic pure combo item (paid packs + included free gifts cannot be separated)
     bundle_price = int(round(float(offer.get("bundlePrice", 1099))))
-    base_unit = bundle_price // required_count
-    remainder = bundle_price - (base_unit * required_count)
     bundle_group_id = f"poff-{offer_id}-{uuid.uuid4().hex[:6]}"
     offer_label = offer.get("title") or f"Pick Any {required_count} @ ₹{bundle_price}"
 
     cart = await get_or_create_cart(guest_token)
     cart_items = cart.get("items", [])
 
+    combo_sub_items = []
+    original_total = 0.0
+    primary_combo_img = "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=600&q=80"
     for idx, (prod_doc, chosen_var) in enumerate(resolved):
-        unit_price = base_unit + (remainder if idx == 0 else 0)
-        img_url = ((prod_doc.get("images") or [{}])[0].get("url")) or "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=600&q=80"
-        var_title = f"{chosen_var.get('title') or 'Standard Pack'} • {offer_label}"
-        cart_items.append({
-            "id": f"bundle-item-{uuid.uuid4().hex[:8]}",
+        img_url = ((prod_doc.get("images") or [{}])[0].get("url")) or primary_combo_img
+        if idx == 0:
+            primary_combo_img = img_url
+        original_total += float(chosen_var.get("price") or (bundle_price / max(1, required_count)))
+        combo_sub_items.append({
             "productId": prod_doc.get("id"),
+            "slug": prod_doc.get("slug"),
             "variantId": chosen_var.get("id") or "default",
             "title": prod_doc.get("title"),
-            "variantTitle": var_title,
-            "price": unit_price,
-            "originalPrice": float(chosen_var.get("price") or unit_price),
+            "variantTitle": chosen_var.get("title") or "Standard Pack",
             "image": img_url,
-            "quantity": 1,
-            "total": unit_price,
-            "isBundleItem": True,
-            "bundleId": bundle_group_id,
-            "offerId": offer_id,
-            "bundleName": offer_label,
-            "product": {
-                "id": prod_doc.get("id"),
-                "slug": prod_doc.get("slug"),
-                "title": prod_doc.get("title"),
-                "images": [{"url": img_url}],
-            },
-            "variant": {
-                "id": chosen_var.get("id") or "default",
-                "title": var_title,
-                "price": unit_price,
-                "image": img_url,
-            },
         })
 
-    # Add server-configured free gifts ONLY when offer.allowFreeGifts is True
+    free_gifts_list = []
     if offer.get("allowFreeGifts") and offer.get("freeItems"):
-        for fg in offer["freeItems"]:
+        for idx, fg in enumerate(offer["freeItems"]):
             gift_img = fg.get("imageUrl") or fg.get("image") or "https://images.unsplash.com/photo-1615397349754-cfa2066a298e?auto=format&fit=crop&w=400&q=80"
-            gift_title = fg.get("title") or "Complimentary Sacred Gift"
-            gift_var_title = f"{fg.get('subtitle') or 'Free'} • Included in {offer_label}"
-            cart_items.append({
-                "id": f"gift-item-{uuid.uuid4().hex[:8]}",
+            free_gifts_list.append({
+                "id": fg.get("id") or f"free-gift-{idx + 1}",
                 "productId": fg.get("productId") or fg.get("id") or "free-gift",
                 "variantId": fg.get("variantId") or "gift",
-                "title": gift_title,
-                "variantTitle": gift_var_title,
-                "price": 0,
-                "originalPrice": 0,
-                "image": gift_img,
-                "quantity": 1,
-                "total": 0,
-                "isGiftItem": True,
-                "bundleId": bundle_group_id,
-                "offerId": offer_id,
-                "product": {
-                    "id": fg.get("productId") or fg.get("id") or "free-gift",
-                    "title": gift_title,
-                    "images": [{"url": gift_img}],
-                },
-                "variant": {
-                    "id": fg.get("variantId") or "gift",
-                    "title": gift_var_title,
-                    "price": 0,
-                    "image": gift_img,
-                },
+                "title": fg.get("title") or "Complimentary Sacred Gift",
+                "subtitle": fg.get("subtitle") or "Free",
+                "imageUrl": gift_img,
             })
+
+    variant_summary = f"{required_count} Chosen Packs" + (f" + {len(free_gifts_list)} Free Gifts" if free_gifts_list else "")
+    cart_items.append({
+        "id": f"combo-{bundle_group_id}",
+        "productId": f"offer-{offer_id}",
+        "variantId": bundle_group_id,
+        "title": offer_label,
+        "variantTitle": variant_summary,
+        "price": bundle_price,
+        "originalPrice": original_total,
+        "image": primary_combo_img,
+        "quantity": 1,
+        "total": bundle_price,
+        "isBundleItem": True,
+        "isPureCombo": True,
+        "requiredCount": required_count,
+        "bundleId": bundle_group_id,
+        "offerId": offer_id,
+        "bundleName": offer_label,
+        "comboItems": combo_sub_items,
+        "freeGifts": free_gifts_list,
+        "product": {
+            "id": f"offer-{offer_id}",
+            "slug": resolved[0][0].get("slug") if resolved else "",
+            "title": offer_label,
+            "images": [{"url": primary_combo_img}],
+        },
+        "variant": {
+            "id": bundle_group_id,
+            "title": variant_summary,
+            "price": bundle_price,
+            "image": primary_combo_img,
+        },
+    })
 
     await carts_col.update_one(
         {"guestToken": guest_token},
         {"$set": {"items": cart_items, "updatedAt": datetime.now(timezone.utc).isoformat()}},
     )
-    updated_cart = await carts_col.find_one({"guestToken": guest_token})
-    clean_cart = clean_mongo_doc(updated_cart)
-    coupon = None
-    if clean_cart.get("couponCode"):
-        coupon = await coupons_col.find_one({"code": clean_cart["couponCode"].upper(), "isActive": True})
-    totals = compute_cart_totals(clean_cart, coupon)
     return {
         "success": True,
         "message": f"Added {offer_label} to your sacred cart!",
-        "data": {"cart": clean_cart, "totals": totals},
+        "data": await build_cart_response_data(guest_token),
     }
 
 

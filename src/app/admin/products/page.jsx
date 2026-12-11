@@ -1369,6 +1369,11 @@ export default function AdminProductsPage() {
                 recommendedWidth={800}
                 recommendedHeight={800}
                 aspectRatioText="1:1 Square"
+                responsiveSpecs={{
+                  desktop: '4-col card (1:1) & 500×500 PDP',
+                  tablet: '3-col card (1:1)',
+                  mobile: '2-col card (1:1)',
+                }}
                 value={newProd.imageUrl}
                 onChange={(url) => setNewProd({ ...newProd, imageUrl: url })}
                 required
@@ -1376,6 +1381,14 @@ export default function AdminProductsPage() {
 
               <VideoUploadField
                 label="Product Hover & Modal Video (Optional)"
+                recommendedWidth={1080}
+                recommendedHeight={1080}
+                aspectRatioText="1:1 Square / 9:16 Vertical"
+                responsiveSpecs={{
+                  desktop: '1:1 card hover + 720p modal',
+                  tablet: '1:1 card hover',
+                  mobile: '2-col modal preview',
+                }}
                 value={newProd.videoUrl}
                 onChange={(url) => setNewProd({ ...newProd, videoUrl: url })}
                 maxSizeMB={35}
@@ -1635,6 +1648,11 @@ export default function AdminProductsPage() {
                 recommendedWidth={800}
                 recommendedHeight={800}
                 aspectRatioText="1:1 Square"
+                responsiveSpecs={{
+                  desktop: '4-col card (1:1) & 500×500 PDP',
+                  tablet: '3-col card (1:1)',
+                  mobile: '2-col card (1:1)',
+                }}
                 value={editingProduct.imageUrl}
                 onChange={(url) => setEditingProduct({ ...editingProduct, imageUrl: url })}
                 required
@@ -1642,6 +1660,14 @@ export default function AdminProductsPage() {
 
               <VideoUploadField
                 label="Product Hover & Modal Video (Optional)"
+                recommendedWidth={1080}
+                recommendedHeight={1080}
+                aspectRatioText="1:1 Square / 9:16 Vertical"
+                responsiveSpecs={{
+                  desktop: '1:1 card hover + 720p modal',
+                  tablet: '1:1 card hover',
+                  mobile: '2-col modal preview',
+                }}
                 value={editingProduct.videoUrl}
                 onChange={(url) => setEditingProduct({ ...editingProduct, videoUrl: url })}
                 maxSizeMB={35}

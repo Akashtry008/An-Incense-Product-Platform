@@ -43,6 +43,7 @@ export default function DevotionalRAGChatbot() {
   const [isOpen, setIsOpen] = useState(false);
   const [isQuizOpen, setIsQuizOpen] = useState(false);
   const [ritualQuizEnabled, setRitualQuizEnabled] = useState(true);
+  const [chatbotEnabled, setChatbotEnabled] = useState(true);
   const [messages, setMessages] = useState(INITIAL_MESSAGES);
   const [inputQuery, setInputQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -93,9 +94,15 @@ export default function DevotionalRAGChatbot() {
     fetch('/api/settings')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!cancelled && data && typeof data.ritualQuizEnabled === 'boolean') {
-          setRitualQuizEnabled(data.ritualQuizEnabled);
-          if (!data.ritualQuizEnabled) setIsQuizOpen(false);
+        if (!cancelled && data) {
+          if (typeof data.ritualQuizEnabled === 'boolean') {
+            setRitualQuizEnabled(data.ritualQuizEnabled);
+            if (!data.ritualQuizEnabled) setIsQuizOpen(false);
+          }
+          if (typeof data.chatbotEnabled === 'boolean') {
+            setChatbotEnabled(data.chatbotEnabled);
+            if (!data.chatbotEnabled) setIsOpen(false);
+          }
         }
       })
       .catch(() => {});
@@ -104,6 +111,10 @@ export default function DevotionalRAGChatbot() {
       if (typeof e?.detail?.ritualQuizEnabled === 'boolean') {
         setRitualQuizEnabled(e.detail.ritualQuizEnabled);
         if (!e.detail.ritualQuizEnabled) setIsQuizOpen(false);
+      }
+      if (typeof e?.detail?.chatbotEnabled === 'boolean') {
+        setChatbotEnabled(e.detail.chatbotEnabled);
+        if (!e.detail.chatbotEnabled) setIsOpen(false);
       }
     };
     window.addEventListener('vedapavitra:settings-updated', onSettingsUpdated);
@@ -418,6 +429,8 @@ export default function DevotionalRAGChatbot() {
     voiceFinalTranscriptRef.current = '';
     setStatusNotice('Chat conversation restarted.');
   };
+
+  if (!chatbotEnabled) return null;
 
   return (
     <div id="sadhna-rag-chatbot-root" style={{ position: 'fixed', bottom: '24px', right: '24px', zIndex: 9999 }}>

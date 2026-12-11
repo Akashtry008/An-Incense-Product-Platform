@@ -21,8 +21,10 @@ import {
   RefreshCw,
   UserCheck,
   Laptop,
+  EyeOff,
 } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
+import { getAdminAuthHeaders } from '@/lib/utils';
 
 export default function AdminUsersPage() {
   const { showToast, showAlert } = useToast();
@@ -39,9 +41,13 @@ export default function AdminUsersPage() {
   const [userActivities, setUserActivities] = useState([]);
   const [activeTab, setActiveTab] = useState('security'); // 'security' | 'activities' | 'orders'
 
-  // Admin Password Reset State
+  // Admin Password Reset & Role Promotion Verification State
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [isUpdatingSecurity, setIsUpdatingSecurity] = useState(false);
+  const [pendingAdminPromotion, setPendingAdminPromotion] = useState(null); // { user, targetRole }
+  const [adminVerifyPassword, setAdminVerifyPassword] = useState('');
+  const [showAdminVerifyPwd, setShowAdminVerifyPwd] = useState(false);
+  const [adminVerifyError, setAdminVerifyError] = useState('');
 
   useEffect(() => {
     loadUsers();
@@ -111,26 +117,63 @@ export default function AdminUsersPage() {
     }
   };
 
-  const handleUpdateRole = async (userId, newRole) => {
+  const handleUpdateRole = async (userId, newRole, adminPassword = '') => {
+    if ((newRole === 'ADMIN' || newRole === 'SUPER_ADMIN') && !adminPassword) {
+      setAdminVerifyPassword('');
+      setShowAdminVerifyPwd(false);
+      setAdminVerifyError('');
+      setPendingAdminPromotion({ user: selectedUser, userId, targetRole: newRole });
+      return;
+    }
+
     setIsUpdatingSecurity(true);
+    setAdminVerifyError('');
     try {
       const res = await fetch(`/api/admin/users/${userId}/role`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: newRole }),
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          role: newRole,
+          ...(adminPassword ? { adminPassword } : {}),
+        }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast?.(`Role updated to ${newRole}`, 'success');
         setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role: newRole } : u)));
         if (selectedUser?.id === userId) {
           setSelectedUser((prev) => ({ ...prev, role: newRole }));
         }
+        setPendingAdminPromotion(null);
+        setAdminVerifyPassword('');
+      } else {
+        const msg = data.detail || 'Failed to update role';
+        if (pendingAdminPromotion) {
+          setAdminVerifyError(msg);
+        }
+        showToast?.(msg, 'error');
       }
     } catch (e) {
-      showToast?.('Failed to update role', 'error');
+      const msg = 'Network error while updating role';
+      if (pendingAdminPromotion) setAdminVerifyError(msg);
+      showToast?.(msg, 'error');
     } finally {
       setIsUpdatingSecurity(false);
     }
+  };
+
+  const handleConfirmAdminPromotion = async (e) => {
+    e.preventDefault();
+    if (!pendingAdminPromotion) return;
+    if (!adminVerifyPassword.trim()) {
+      setAdminVerifyError('Please enter your administrator password.');
+      return;
+    }
+    await handleUpdateRole(
+      pendingAdminPromotion.userId,
+      pendingAdminPromotion.targetRole,
+      adminVerifyPassword.trim()
+    );
   };
 
   const handleResetPassword = async (userId) => {
@@ -548,7 +591,7 @@ export default function AdminUsersPage() {
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: '4px',
-                      backgroundColor: selectedUser.role === 'ADMIN' ? '#9B3828' : '#C8822A',
+                      backgroundColor: (selectedUser.role === 'ADMIN' || selectedUser.role === 'SUPER_ADMIN') ? '#9B3828' : '#C8822A',
                       color: '#FFF',
                     }}
                   >
@@ -757,7 +800,7 @@ export default function AdminUsersPage() {
                         <button
                           type="button"
                           onClick={() => handleUpdateRole(selectedUser.id, 'ADMIN')}
-                          disabled={isUpdatingSecurity || selectedUser.role === 'ADMIN'}
+                          disabled={isUpdatingSecurity || selectedUser.role === 'ADMIN' || selectedUser.role === 'SUPER_ADMIN'}
                           style={{
                             flex: 1,
                             padding: '6px 10px',
@@ -765,7 +808,7 @@ export default function AdminUsersPage() {
                             fontWeight: 600,
                             borderRadius: '6px',
                             border: '1px solid #F3DFC1',
-                            backgroundColor: selectedUser.role === 'ADMIN' ? '#FAF0E4' : '#FFF',
+                            backgroundColor: (selectedUser.role === 'ADMIN' || selectedUser.role === 'SUPER_ADMIN') ? '#FAF0E4' : '#FFF',
                             color: '#9B3828',
                             cursor: 'pointer',
                           }}
@@ -894,6 +937,161 @@ export default function AdminUsersPage() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Password Verification Modal for Role Promotion */}
+      {pendingAdminPromotion && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isUpdatingSecurity) {
+              setPendingAdminPromotion(null);
+              setAdminVerifyPassword('');
+              setAdminVerifyError('');
+            }
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(20, 14, 9, 0.72)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1150,
+            padding: '16px',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#FFF',
+              borderRadius: '16px',
+              border: '1.5px solid #C8822A',
+              boxShadow: '0 24px 60px rgba(0,0,0,0.32)',
+              width: '100%',
+              maxWidth: '430px',
+              padding: '24px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div
+                  style={{
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '10px',
+                    backgroundColor: '#FAF0E4',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Lock size={18} color="#C8822A" />
+                </div>
+                <h3 style={{ fontFamily: 'Georgia, serif', fontSize: '1.2rem', margin: 0, color: '#1C1917' }}>
+                  Admin Password Required
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingAdminPromotion(null);
+                  setAdminVerifyPassword('');
+                  setAdminVerifyError('');
+                }}
+                style={{ background: 'none', border: 'none', color: '#78716C', cursor: 'pointer' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p style={{ fontSize: '0.84rem', color: '#57534E', lineHeight: 1.5, margin: '0 0 16px' }}>
+              Enter the administrator password to grant <strong>Store Admin</strong> privileges to{' '}
+              <strong>
+                {pendingAdminPromotion.user?.firstName} {pendingAdminPromotion.user?.lastName}
+              </strong>
+              .
+            </p>
+
+            <form onSubmit={handleConfirmAdminPromotion} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#292524', marginBottom: '6px' }}>
+                  Administrator Password *
+                </label>
+                <div style={{ position: 'relative' }}>
+                  <input
+                    type={showAdminVerifyPwd ? 'text' : 'password'}
+                    autoFocus
+                    required
+                    value={adminVerifyPassword}
+                    onChange={(e) => {
+                      setAdminVerifyPassword(e.target.value);
+                      if (adminVerifyError) setAdminVerifyError('');
+                    }}
+                    placeholder="Enter admin password..."
+                    style={{
+                      width: '100%',
+                      padding: '10px 38px 10px 12px',
+                      borderRadius: '8px',
+                      border: adminVerifyError ? '1.5px solid #DC2626' : '1px solid #D6CEBE',
+                      fontSize: '0.9rem',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminVerifyPwd((v) => !v)}
+                    aria-label={showAdminVerifyPwd ? 'Hide password' : 'Show password'}
+                    style={{
+                      position: 'absolute',
+                      right: '10px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'none',
+                      border: 'none',
+                      color: '#78716C',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                    }}
+                  >
+                    {showAdminVerifyPwd ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+                {adminVerifyError && (
+                  <p style={{ color: '#DC2626', fontSize: '0.78rem', fontWeight: 600, margin: '6px 0 0' }}>
+                    {adminVerifyError}
+                  </p>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  disabled={isUpdatingSecurity}
+                  onClick={() => {
+                    setPendingAdminPromotion(null);
+                    setAdminVerifyPassword('');
+                    setAdminVerifyError('');
+                  }}
+                  className="btn btn-secondary"
+                  style={{ fontSize: '0.84rem' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingSecurity}
+                  className="btn btn-primary"
+                  style={{ fontSize: '0.84rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <ShieldCheck size={15} />
+                  {isUpdatingSecurity ? 'Verifying...' : 'Verify & Make Admin'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -164,11 +164,9 @@ export default function PermanentBundleBarModal({ categorySlug = '', extraBottom
       {/* Bottom Permanent Offer Dock */}
       {isBarMinimized ? (
         <div
+          className="vp-bundle-minimized-dock"
           style={{
-            position: 'fixed',
-            bottom: `${16 + extraBottomOffset}px`,
-            left: '16px',
-            zIndex: 82,
+            '--vp-extra-offset': `${extraBottomOffset}px`,
           }}
         >
           <button

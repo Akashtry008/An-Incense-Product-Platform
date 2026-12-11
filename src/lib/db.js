@@ -310,7 +310,11 @@ export const db = {
     }
 
     if (quantity <= 0) {
-      cart.items = cart.items.filter((i) => i.id !== itemId);
+      if (item.bundleId) {
+        cart.items = cart.items.filter((i) => i.bundleId !== item.bundleId);
+      } else {
+        cart.items = cart.items.filter((i) => i.id !== itemId);
+      }
     } else {
       const variant = item.variant;
       if (variant.stockQuantity < quantity) {
@@ -479,6 +483,12 @@ export const db = {
     }
 
     const totals = this.calculateCartTotals(cart);
+    const hasPaidItem = cart.items.some(
+      (i) => !i.isGiftItem && Number(i.variant?.price ?? i.price ?? 0) > 0
+    );
+    if (!hasPaidItem || Number(totals.grandTotal || 0) <= 0) {
+      throw new Error('Promotional free gifts cannot be ordered without purchasing qualifying products.');
+    }
     state.orderCounter += 1;
     const orderNumber = `VP-${state.orderCounter}`;
 

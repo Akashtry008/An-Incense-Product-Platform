@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Tag, Plus, CheckCircle2, Gift, Percent, ToggleLeft, ToggleRight, Sparkles, Edit2, Save, X, Compass } from 'lucide-react';
+import { Tag, Plus, CheckCircle2, Gift, Percent, ToggleLeft, ToggleRight, Sparkles, Edit2, Save, X, Compass, MessageCircle, Trash2 } from 'lucide-react';
 import { formatPrice, getAdminAuthHeaders } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import ImageUploadField from '@/components/admin/ImageUploadField';
@@ -10,9 +10,17 @@ export default function AdminPromotionsPage() {
   const [permanentOffers, setPermanentOffers] = useState([]);
   const [ritualQuizEnabled, setRitualQuizEnabled] = useState(true);
   const [isTogglingQuiz, setIsTogglingQuiz] = useState(false);
+  const [chatbotEnabled, setChatbotEnabled] = useState(true);
+  const [isTogglingChatbot, setIsTogglingChatbot] = useState(false);
   const [catalogProducts, setCatalogProducts] = useState([]);
   const [editingOffer, setEditingOffer] = useState(null);
   const [isSavingOffer, setIsSavingOffer] = useState(false);
+  const [automatedTiers, setAutomatedTiers] = useState([]);
+  const [editingTier, setEditingTier] = useState(null);
+  const [isSavingTier, setIsSavingTier] = useState(false);
+  const [editingCoupon, setEditingCoupon] = useState(null);
+  const [isSavingCoupon, setIsSavingCoupon] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState(null); // { kind: 'coupon' | 'tier', item }
   const [isCreating, setIsCreating] = useState(false);
   const [newCoupon, setNewCoupon] = useState({
     code: '',
@@ -26,9 +34,112 @@ export default function AdminPromotionsPage() {
   useEffect(() => {
     loadCoupons();
     loadPermanentOffers();
+    loadAutomatedTiers();
     loadCatalogProducts();
     loadRitualQuizSetting();
   }, []);
+
+  const loadAutomatedTiers = async () => {
+    try {
+      const res = await fetch('/api/admin/automated-tiers', {
+        headers: getAdminAuthHeaders(),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setAutomatedTiers(data.tiers || []);
+      }
+    } catch (e) {
+      console.log('Error loading automated tiers:', e);
+    }
+  };
+
+  const handleToggleAutomatedTier = async (tier) => {
+    try {
+      const res = await fetch(`/api/admin/automated-tiers/${tier.id}/toggle`, {
+        method: 'PATCH',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setAutomatedTiers(data.tiers || []);
+        showToast?.(
+          `"${tier.title}" is now ${data.tier?.isEnabled ? 'ACTIVE on storefront' : 'DISABLED'}`,
+          'success'
+        );
+      } else {
+        showToast?.(data.detail || 'Could not toggle tier', 'error');
+      }
+    } catch {
+      showToast?.('Failed to toggle automated tier', 'error');
+    }
+  };
+
+  const handleSaveAutomatedTier = async (e) => {
+    e.preventDefault();
+    if (!editingTier) return;
+    setIsSavingTier(true);
+    try {
+      const isNewTier = Boolean(editingTier._isNew);
+      const payload = { ...editingTier };
+      delete payload._isNew;
+      const res = await fetch(
+        isNewTier ? '/api/admin/automated-tiers' : `/api/admin/automated-tiers/${editingTier.id}`,
+        {
+          method: isNewTier ? 'POST' : 'PUT',
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setAutomatedTiers(data.tiers || []);
+        showToast?.(`"${payload.title}" saved successfully!`, 'success');
+        setEditingTier(null);
+      } else {
+        showToast?.(data.detail || 'Failed to save tier', 'error');
+      }
+    } catch {
+      showToast?.('Network error saving tier', 'error');
+    } finally {
+      setIsSavingTier(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteConfirm) return;
+    const { kind, item } = deleteConfirm;
+    try {
+      if (kind === 'coupon') {
+        const res = await fetch(`/api/admin/promotions/${encodeURIComponent(item.id || item.code)}`, {
+          method: 'DELETE',
+          headers: getAdminAuthHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          setCoupons((prev) => prev.filter((c) => c.id !== item.id));
+          showToast?.(`Coupon "${item.code}" deleted`, 'success');
+        } else {
+          showToast?.(data.detail || 'Failed to delete coupon', 'error');
+        }
+      } else if (kind === 'tier') {
+        const res = await fetch(`/api/admin/automated-tiers/${encodeURIComponent(item.id)}`, {
+          method: 'DELETE',
+          headers: getAdminAuthHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          setAutomatedTiers(data.tiers || []);
+          showToast?.(`Tier "${item.title}" deleted`, 'success');
+        } else {
+          showToast?.(data.detail || 'Failed to delete tier', 'error');
+        }
+      }
+    } catch {
+      showToast?.('Network error while deleting', 'error');
+    } finally {
+      setDeleteConfirm(null);
+    }
+  };
 
   const loadRitualQuizSetting = async () => {
     try {
@@ -38,6 +149,7 @@ export default function AdminPromotionsPage() {
       if (res.ok) {
         const data = await res.json();
         setRitualQuizEnabled(data?.ritualQuizEnabled !== false);
+        setChatbotEnabled(data?.chatbotEnabled !== false);
       }
     } catch {}
   };
@@ -85,6 +197,35 @@ export default function AdminPromotionsPage() {
     }
   };
 
+  const handleToggleChatbot = async () => {
+    const nextEnabled = !chatbotEnabled;
+    setIsTogglingChatbot(true);
+    try {
+      const res = await fetch('/api/admin/settings/chatbot', {
+        method: 'PATCH',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ chatbotEnabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setChatbotEnabled(data.chatbotEnabled !== false);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('vedapavitra:settings-updated', { detail: { chatbotEnabled: data.chatbotEnabled !== false } }));
+        }
+        showToast?.(
+          `Sadhna AI Chatbot is now ${data.chatbotEnabled ? 'ACTIVE on storefront' : 'DISABLED'}`,
+          'success'
+        );
+      } else {
+        showToast?.(data.detail || 'Could not update Chatbot setting', 'error');
+      }
+    } catch {
+      showToast?.('Failed to update Chatbot setting', 'error');
+    } finally {
+      setIsTogglingChatbot(false);
+    }
+  };
+
   const loadCatalogProducts = async () => {
     try {
       const res = await fetch('/api/admin/products?limit=200');
@@ -124,6 +265,7 @@ export default function AdminPromotionsPage() {
     if (!editingOffer) return;
     setIsSavingOffer(true);
     try {
+      const isNewOffer = Boolean(editingOffer._isNew);
       const payload = {
         ...editingOffer,
         bundlePrice: Number(editingOffer.bundlePrice) || 999,
@@ -132,16 +274,24 @@ export default function AdminPromotionsPage() {
           ? (editingOffer.freeItems || []).slice(0, 2)
           : [],
       };
-      const res = await fetch(`/api/admin/permanent-offers/${editingOffer.id}`, {
-        method: 'PUT',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(payload),
-      });
+      delete payload._isNew;
+      const res = await fetch(
+        isNewOffer ? '/api/admin/permanent-offers' : `/api/admin/permanent-offers/${editingOffer.id}`,
+        {
+          method: isNewOffer ? 'POST' : 'PUT',
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload),
+        }
+      );
       const data = await res.json();
       if (res.ok && data.success) {
-        setPermanentOffers((prev) =>
-          prev.map((item) => (item.id === editingOffer.id ? data.offer : item))
-        );
+        if (isNewOffer) {
+          setPermanentOffers((prev) => [...prev, data.offer]);
+        } else {
+          setPermanentOffers((prev) =>
+            prev.map((item) => (item.id === editingOffer.id ? data.offer : item))
+          );
+        }
         showToast?.(`"${editingOffer.title}" saved successfully!`, 'success');
         setEditingOffer(null);
       } else {
@@ -170,7 +320,7 @@ export default function AdminPromotionsPage() {
     try {
       const res = await fetch('/api/admin/promotions', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           id: couponId,
           updates: { isActive: !currentStatus },
@@ -181,10 +331,43 @@ export default function AdminPromotionsPage() {
         setCoupons((prev) =>
           prev.map((c) => (c.id === couponId ? { ...c, isActive: !currentStatus } : c))
         );
-        showToast?.('Coupon status updated', 'success');
+        showToast?.(`Coupon ${!currentStatus ? 'activated' : 'disabled'}`, 'success');
+      } else {
+        const data = await res.json().catch(() => ({}));
+        showToast?.(data.detail || 'Could not update coupon status', 'error');
       }
     } catch (e) {
       showToast?.('Failed to toggle coupon', 'error');
+    }
+  };
+
+  const handleSaveCouponEdit = async (e) => {
+    e.preventDefault();
+    if (!editingCoupon) return;
+    setIsSavingCoupon(true);
+    try {
+      const res = await fetch(`/api/admin/promotions/${encodeURIComponent(editingCoupon.id)}`, {
+        method: 'PUT',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          ...editingCoupon,
+          value: Number(editingCoupon.value) || 0,
+          minCartValue: Number(editingCoupon.minCartValue) || 0,
+          maxDiscount: Number(editingCoupon.maxDiscount) || 0,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setCoupons((prev) => prev.map((c) => (c.id === editingCoupon.id ? data.coupon : c)));
+        showToast?.(`Coupon "${data.coupon.code}" updated!`, 'success');
+        setEditingCoupon(null);
+      } else {
+        showToast?.(data.detail || 'Failed to update coupon', 'error');
+      }
+    } catch {
+      showToast?.('Network error updating coupon', 'error');
+    } finally {
+      setIsSavingCoupon(false);
     }
   };
 
@@ -193,12 +376,12 @@ export default function AdminPromotionsPage() {
     try {
       const res = await fetch('/api/admin/promotions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newCoupon),
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to create coupon');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.error || 'Failed to create coupon');
 
       showToast?.(`Coupon ${newCoupon.code.toUpperCase()} created successfully!`, 'success');
       setCoupons((prev) => [data.coupon, ...prev]);
@@ -257,10 +440,33 @@ export default function AdminPromotionsPage() {
                 Permanent Bundle Offers (Product &amp; Collection Sticky Bar)
               </h2>
               <p style={{ fontSize: '0.82rem', color: '#6B635B', margin: '2px 0 0' }}>
-                Enable or disable either offer anytime and customize free bonus items for the 3-for-₹1,099 builder.
+                Enable or disable any offer anytime. Paid combo items &amp; free gifts are enforced as one pure combo in Cart &amp; Checkout.
               </p>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setEditingOffer({
+                _isNew: true,
+                title: 'Pick Any 3 Sacred Packs',
+                subtitle: 'Choose 3 signature packs at a special combo price',
+                barLabel: 'Any 3 packs ₹1,099',
+                barSublabel: '+ pure combo offer',
+                ctaText: 'Choose my 3',
+                requiredCount: 3,
+                bundlePrice: 1099,
+                allowFreeGifts: false,
+                isEnabled: true,
+                freeItems: [],
+              })
+            }
+            className="btn btn-secondary"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', padding: '8px 14px' }}
+          >
+            <Plus size={15} /> Add New Bundle Offer
+          </button>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '18px' }}>
@@ -363,68 +569,131 @@ export default function AdminPromotionsPage() {
           ))}
         </div>
 
-        {/* Ritual Finder Quiz Toggle Control */}
-        <div
-          style={{
-            marginTop: '18px',
-            backgroundColor: '#FFF',
-            border: ritualQuizEnabled ? '1.5px solid #C8822A' : '1px solid #E5E7EB',
-            borderRadius: '14px',
-            padding: '16px 20px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '14px',
-            flexWrap: 'wrap',
-            opacity: ritualQuizEnabled ? 1 : 0.78,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div
-              style={{
-                width: '38px',
-                height: '38px',
-                borderRadius: '10px',
-                backgroundColor: '#FAF0E4',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <Compass size={19} color="#C8822A" />
-            </div>
-            <div>
-              <h3 style={{ fontFamily: 'Georgia, serif', fontSize: '1.05rem', margin: 0, color: '#1C1917' }}>
-                3-Step Ritual Finder Quiz
-              </h3>
-              <p style={{ fontSize: '0.8rem', color: '#6B635B', margin: '2px 0 0' }}>
-                Show or hide the interactive Ritual Finder Quiz button in the bottom sticky offer bar and Sadhna AI Assistant.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={isTogglingQuiz}
-            onClick={handleToggleRitualQuiz}
+        {/* Feature Visibility Toggles: Ritual Finder Quiz + Sadhna AI Chatbot */}
+        <div style={{ marginTop: '18px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '14px' }}>
+          <div
             style={{
-              display: 'inline-flex',
+              backgroundColor: '#FFF',
+              border: ritualQuizEnabled ? '1.5px solid #C8822A' : '1px solid #E5E7EB',
+              borderRadius: '14px',
+              padding: '16px 18px',
+              display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '6px 14px',
-              borderRadius: '999px',
-              border: 'none',
-              cursor: isTogglingQuiz ? 'wait' : 'pointer',
-              fontSize: '0.8rem',
-              fontWeight: 700,
-              backgroundColor: ritualQuizEnabled ? '#DCFCE7' : '#F3F4F6',
-              color: ritualQuizEnabled ? '#166534' : '#6B7280',
+              justifyContent: 'space-between',
+              gap: '12px',
+              flexWrap: 'wrap',
+              opacity: ritualQuizEnabled ? 1 : 0.78,
             }}
           >
-            {ritualQuizEnabled ? <ToggleRight size={18} /> : <ToggleLeft size={18} />}
-            {ritualQuizEnabled ? 'Enabled' : 'Disabled'}
-          </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: '180px' }}>
+              <div
+                style={{
+                  width: '38px',
+                  height: '38px',
+                  borderRadius: '10px',
+                  backgroundColor: '#FAF0E4',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <Compass size={19} color="#C8822A" />
+              </div>
+              <div>
+                <h3 style={{ fontFamily: 'Georgia, serif', fontSize: '1rem', margin: 0, color: '#1C1917' }}>
+                  3-Step Ritual Finder Quiz
+                </h3>
+                <p style={{ fontSize: '0.78rem', color: '#6B635B', margin: '2px 0 0' }}>
+                  Sticky bar &amp; chat quiz prompt
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isTogglingQuiz}
+              onClick={handleToggleRitualQuiz}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 14px',
+                borderRadius: '999px',
+                border: 'none',
+                cursor: isTogglingQuiz ? 'wait' : 'pointer',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                backgroundColor: ritualQuizEnabled ? '#DCFCE7' : '#F3F4F6',
+                color: ritualQuizEnabled ? '#166534' : '#6B7280',
+              }}
+            >
+              {ritualQuizEnabled ? <ToggleRight size={18} /> : <ToggleLeft size={18} />}
+              {ritualQuizEnabled ? 'Enabled' : 'Disabled'}
+            </button>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: '#FFF',
+              border: chatbotEnabled ? '1.5px solid #C8822A' : '1px solid #E5E7EB',
+              borderRadius: '14px',
+              padding: '16px 18px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              flexWrap: 'wrap',
+              opacity: chatbotEnabled ? 1 : 0.78,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: '180px' }}>
+              <div
+                style={{
+                  width: '38px',
+                  height: '38px',
+                  borderRadius: '10px',
+                  backgroundColor: '#FAF0E4',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <MessageCircle size={19} color="#C8822A" />
+              </div>
+              <div>
+                <h3 style={{ fontFamily: 'Georgia, serif', fontSize: '1rem', margin: 0, color: '#1C1917' }}>
+                  Sadhna AI Chatbot
+                </h3>
+                <p style={{ fontSize: '0.78rem', color: '#6B635B', margin: '2px 0 0' }}>
+                  Floating storefront AI assistant
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isTogglingChatbot}
+              onClick={handleToggleChatbot}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 14px',
+                borderRadius: '999px',
+                border: 'none',
+                cursor: isTogglingChatbot ? 'wait' : 'pointer',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                backgroundColor: chatbotEnabled ? '#DCFCE7' : '#F3F4F6',
+                color: chatbotEnabled ? '#166534' : '#6B7280',
+              }}
+            >
+              {chatbotEnabled ? <ToggleRight size={18} /> : <ToggleLeft size={18} />}
+              {chatbotEnabled ? 'Enabled' : 'Disabled'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -592,17 +861,18 @@ export default function AdminPromotionsPage() {
               key={coupon.id}
               style={{
                 backgroundColor: '#FFF',
-                border: '1px solid #EAE3D6',
+                border: coupon.isActive ? '1px solid #EAE3D6' : '1px solid #E5E7EB',
                 borderRadius: '12px',
                 padding: '20px',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
                 boxShadow: '0 2px 8px rgba(0,0,0,0.02)',
+                opacity: coupon.isActive ? 1 : 0.72,
               }}
             >
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', gap: '8px' }}>
                   <span
                     style={{
                       fontFamily: 'monospace',
@@ -618,25 +888,29 @@ export default function AdminPromotionsPage() {
                     {coupon.code}
                   </span>
                   <button
+                    type="button"
                     onClick={() => handleToggleCoupon(coupon.id, coupon.isActive)}
                     style={{
                       border: 'none',
-                      background: 'none',
                       cursor: 'pointer',
                       fontSize: '0.75rem',
-                      fontWeight: 600,
-                      padding: '4px 8px',
-                      borderRadius: '12px',
-                      backgroundColor: coupon.isActive ? '#DCFCE7' : '#F5F5F4',
-                      color: coupon.isActive ? '#166534' : '#78716C',
+                      fontWeight: 700,
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      backgroundColor: coupon.isActive ? '#DCFCE7' : '#F3F4F6',
+                      color: coupon.isActive ? '#166534' : '#6B7280',
                     }}
                   >
+                    {coupon.isActive ? <ToggleRight size={15} /> : <ToggleLeft size={15} />}
                     {coupon.isActive ? 'Active' : 'Disabled'}
                   </button>
                 </div>
 
                 <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#1C1917', marginBottom: '4px' }}>
-                  {coupon.discountType === 'PERCENTAGE'
+                  {(coupon.discountType || coupon.type || 'PERCENTAGE').toUpperCase() === 'PERCENTAGE'
                     ? `${coupon.value}% Off Cart Value`
                     : `₹${coupon.value} Flat Off`}
                 </div>
@@ -646,26 +920,66 @@ export default function AdminPromotionsPage() {
                 </p>
               </div>
 
-              <div
-                style={{
-                  paddingTop: '12px',
-                  borderTop: '1px solid #F5F1EB',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: '0.75rem',
-                  color: '#78716C',
-                }}
-              >
-                <span>Min: {formatPrice(coupon.minCartValue || 0)}</span>
-                {coupon.maxDiscount && <span>Max: {formatPrice(coupon.maxDiscount)}</span>}
-                <span>Used: {coupon.usageCount || 0} times</span>
+              <div>
+                <div
+                  style={{
+                    paddingTop: '12px',
+                    borderTop: '1px solid #F5F1EB',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: '0.75rem',
+                    color: '#78716C',
+                    marginBottom: '12px',
+                  }}
+                >
+                  <span>Min: {formatPrice(coupon.minCartValue || coupon.minOrderValue || 0)}</span>
+                  {Number(coupon.maxDiscount) > 0 && <span>Max: {formatPrice(coupon.maxDiscount)}</span>}
+                  <span>Used: {coupon.usageCount || 0} times</span>
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingCoupon({
+                        ...coupon,
+                        discountType: (coupon.discountType || coupon.type || 'PERCENTAGE').toUpperCase(),
+                        minCartValue: coupon.minCartValue ?? coupon.minOrderValue ?? 0,
+                        maxDiscount: coupon.maxDiscount ?? 0,
+                      })
+                    }
+                    className="btn btn-secondary"
+                    style={{ flex: 1, padding: '6px 10px', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}
+                  >
+                    <Edit2 size={13} /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteConfirm({ kind: 'coupon', item: coupon })}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #FECACA',
+                      backgroundColor: '#FEF2F2',
+                      color: '#B91C1C',
+                      fontSize: '0.78rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete
+                  </button>
+                </div>
               </div>
             </div>
           ))}
         </div>
       </div>
 
-      {/* Automatic Free Gift Rules Section */}
+      {/* Automated Free Gift Tiers & Shipping Rules Section */}
       <div
         style={{
           backgroundColor: '#FFF',
@@ -675,66 +989,463 @@ export default function AdminPromotionsPage() {
           boxShadow: '0 2px 8px rgba(0,0,0,0.02)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px' }}>
-          <Gift size={22} color="#C8822A" />
-          <h2 style={{ fontFamily: 'Georgia, serif', fontSize: '1.35rem', color: '#1C1917', margin: 0 }}>
-            Automated Free Gift Tiers
-          </h2>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <Gift size={22} color="#C8822A" />
+            <h2 style={{ fontFamily: 'Georgia, serif', fontSize: '1.35rem', color: '#1C1917', margin: 0 }}>
+              Automated Free Gift Tiers ({automatedTiers.length})
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setEditingTier({
+                _isNew: true,
+                tierType: 'FREE_GIFT',
+                badgeLabel: 'Bonus Gift Tier',
+                title: 'Complimentary Sacred Trial Pack',
+                giftProductId: '',
+                giftImageUrl: 'https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=400&q=80',
+                minSpend: 999,
+                flatFee: 0,
+                statusLabel: 'Auto-Injected',
+                isEnabled: true,
+              })
+            }
+            className="btn btn-secondary"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', padding: '7px 14px' }}
+          >
+            <Plus size={15} /> Add Automated Tier
+          </button>
         </div>
+
         <p style={{ color: '#6B635B', fontSize: '0.875rem', marginBottom: '20px' }}>
-          These sacred gift rewards are automatically calculated and added to the customer cart by our server engine when the order subtotal reaches the tier threshold.
+          Edit thresholds, toggle rules on/off, or delete tiers. Active rewards are automatically enforced in Cart &amp; Checkout.
         </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
-          <div
-            style={{
-              backgroundColor: '#FAF7F2',
-              border: '1px solid #EAE3D6',
-              borderRadius: '10px',
-              padding: '20px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase' }}>
-                Tier 1 Gift
-              </span>
-              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#166534', backgroundColor: '#DCFCE7', padding: '2px 8px', borderRadius: '10px' }}>
-                Auto-Injected
-              </span>
-            </div>
-            <div style={{ fontSize: '1.05rem', fontWeight: 600, color: '#1C1917', marginBottom: '4px' }}>
-              Royal Mysore Sandalwood Discovery Trial Pack
-            </div>
-            <div style={{ fontSize: '0.85rem', color: '#6B635B' }}>
-              Spend Threshold: <strong>₹599+</strong>
-            </div>
-          </div>
+          {automatedTiers.map((tier) => (
+            <div
+              key={tier.id}
+              style={{
+                backgroundColor: '#FAF7F2',
+                border: tier.isEnabled !== false ? '1.5px solid #DFC7A2' : '1px solid #E5E7EB',
+                borderRadius: '12px',
+                padding: '20px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                opacity: tier.isEnabled !== false ? 1 : 0.72,
+              }}
+            >
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', gap: '8px' }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase' }}>
+                    {tier.badgeLabel || (tier.tierType === 'FREE_SHIPPING' ? 'Free Shipping Rule' : 'Gift Tier')}
+                  </span>
 
-          <div
-            style={{
-              backgroundColor: '#FAF7F2',
-              border: '1px solid #EAE3D6',
-              borderRadius: '10px',
-              padding: '20px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#C8822A', textTransform: 'uppercase' }}>
-                Free Shipping Rule
-              </span>
-              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#166534', backgroundColor: '#DCFCE7', padding: '2px 8px', borderRadius: '10px' }}>
-                Pan-India
-              </span>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleAutomatedTier(tier)}
+                    style={{
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      backgroundColor: tier.isEnabled !== false ? '#DCFCE7' : '#F3F4F6',
+                      color: tier.isEnabled !== false ? '#166534' : '#6B7280',
+                    }}
+                  >
+                    {tier.isEnabled !== false ? <ToggleRight size={15} /> : <ToggleLeft size={15} />}
+                    {tier.isEnabled !== false ? (tier.statusLabel || 'Enabled') : 'Disabled'}
+                  </button>
+                </div>
+
+                <div style={{ fontSize: '1.05rem', fontWeight: 600, color: '#1C1917', marginBottom: '4px' }}>
+                  {tier.title}
+                </div>
+                <div style={{ fontSize: '0.85rem', color: '#6B635B', marginBottom: '14px' }}>
+                  Spend Threshold: <strong>{formatPrice(tier.minSpend || 0)}+</strong>
+                  {tier.tierType === 'FREE_SHIPPING' && Number(tier.flatFee) > 0
+                    ? ` (Otherwise ${formatPrice(tier.flatFee)} flat fee)`
+                    : ''}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setEditingTier({ ...tier })}
+                  className="btn btn-secondary"
+                  style={{ flex: 1, padding: '6px 10px', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}
+                >
+                  <Edit2 size={13} /> Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirm({ kind: 'tier', item: tier })}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #FECACA',
+                    backgroundColor: '#FEF2F2',
+                    color: '#B91C1C',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Trash2 size={13} /> Delete
+                </button>
+              </div>
             </div>
-            <div style={{ fontSize: '1.05rem', fontWeight: 600, color: '#1C1917', marginBottom: '4px' }}>
-              100% Free Express Delivery
+          ))}
+        </div>
+      </div>
+
+      {/* Edit Coupon Modal */}
+      {editingCoupon && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1030,
+            backgroundColor: 'rgba(28, 25, 23, 0.65)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingCoupon(null);
+          }}
+        >
+          <div style={{ backgroundColor: '#FFF', borderRadius: '16px', width: '100%', maxWidth: '520px', padding: '26px', boxShadow: '0 24px 60px rgba(0,0,0,0.28)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+              <h2 style={{ fontFamily: 'Georgia, serif', fontSize: '1.3rem', margin: 0, color: '#1C1917' }}>
+                Edit Coupon: {editingCoupon.code}
+              </h2>
+              <button type="button" onClick={() => setEditingCoupon(null)} style={{ color: '#78716C', cursor: 'pointer' }}>
+                <X size={20} />
+              </button>
             </div>
-            <div style={{ fontSize: '0.85rem', color: '#6B635B' }}>
-              Spend Threshold: <strong>₹499+</strong> (Otherwise ₹50 flat fee)
+
+            <form onSubmit={handleSaveCouponEdit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div className="vp-admin-grid-2">
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Coupon Code</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingCoupon.code || ''}
+                    onChange={(e) => setEditingCoupon({ ...editingCoupon, code: e.target.value.toUpperCase() })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1', fontFamily: 'monospace', fontWeight: 700 }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Discount Type</label>
+                  <select
+                    value={editingCoupon.discountType || 'PERCENTAGE'}
+                    onChange={(e) => setEditingCoupon({ ...editingCoupon, discountType: e.target.value })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1', backgroundColor: '#FFF' }}
+                  >
+                    <option value="PERCENTAGE">Percentage (%) Off</option>
+                    <option value="FIXED_AMOUNT">Flat Amount (₹) Off</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="vp-admin-grid-3">
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Discount Value</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={editingCoupon.value ?? 0}
+                    onChange={(e) => setEditingCoupon({ ...editingCoupon, value: Number(e.target.value) })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Min Cart (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingCoupon.minCartValue ?? 0}
+                    onChange={(e) => setEditingCoupon({ ...editingCoupon, minCartValue: Number(e.target.value) })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Max Cap (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingCoupon.maxDiscount ?? 0}
+                    onChange={(e) => setEditingCoupon({ ...editingCoupon, maxDiscount: Number(e.target.value) })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Description</label>
+                <input
+                  type="text"
+                  value={editingCoupon.description || ''}
+                  onChange={(e) => setEditingCoupon({ ...editingCoupon, description: e.target.value })}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                />
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={editingCoupon.isActive !== false}
+                  onChange={(e) => setEditingCoupon({ ...editingCoupon, isActive: e.target.checked })}
+                  style={{ accentColor: '#C8822A' }}
+                />
+                Coupon is Active
+              </label>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+                <button type="button" onClick={() => setEditingCoupon(null)} className="btn btn-secondary" style={{ fontSize: '0.85rem' }}>
+                  Cancel
+                </button>
+                <button type="submit" disabled={isSavingCoupon} className="btn btn-primary" style={{ fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <Save size={15} /> {isSavingCoupon ? 'Saving...' : 'Save Coupon'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit / Add Automated Tier Modal */}
+      {editingTier && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1030,
+            backgroundColor: 'rgba(28, 25, 23, 0.65)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingTier(null);
+          }}
+        >
+          <div style={{ backgroundColor: '#FFF', borderRadius: '16px', width: '100%', maxWidth: '540px', maxHeight: '90vh', overflowY: 'auto', padding: '26px', boxShadow: '0 24px 60px rgba(0,0,0,0.28)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+              <h2 style={{ fontFamily: 'Georgia, serif', fontSize: '1.3rem', margin: 0, color: '#1C1917' }}>
+                {editingTier._isNew ? 'Add Automated Reward Tier' : `Edit Tier: ${editingTier.badgeLabel || editingTier.title}`}
+              </h2>
+              <button type="button" onClick={() => setEditingTier(null)} style={{ color: '#78716C', cursor: 'pointer' }}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAutomatedTier} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div className="vp-admin-grid-2">
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Tier Type</label>
+                  <select
+                    value={editingTier.tierType || 'FREE_GIFT'}
+                    onChange={(e) => setEditingTier({ ...editingTier, tierType: e.target.value })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1', backgroundColor: '#FFF' }}
+                  >
+                    <option value="FREE_GIFT">Automated Free Gift Tier</option>
+                    <option value="FREE_SHIPPING">Free Shipping Threshold Rule</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Badge Label</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingTier.badgeLabel || ''}
+                    onChange={(e) => setEditingTier({ ...editingTier, badgeLabel: e.target.value })}
+                    placeholder="e.g. Tier 1 Gift"
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Title / Reward Name</label>
+                <input
+                  type="text"
+                  required
+                  value={editingTier.title || ''}
+                  onChange={(e) => setEditingTier({ ...editingTier, title: e.target.value })}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                />
+              </div>
+
+              <div className="vp-admin-grid-2">
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Min Spend Threshold (₹)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={editingTier.minSpend ?? 499}
+                    onChange={(e) => setEditingTier({ ...editingTier, minSpend: Number(e.target.value) })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                  />
+                </div>
+                {editingTier.tierType === 'FREE_SHIPPING' ? (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Flat Fee Below Threshold (₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editingTier.flatFee ?? 50}
+                      onChange={(e) => setEditingTier({ ...editingTier, flatFee: Number(e.target.value) })}
+                      style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Status Tag</label>
+                    <input
+                      type="text"
+                      value={editingTier.statusLabel || 'Auto-Injected'}
+                      onChange={(e) => setEditingTier({ ...editingTier, statusLabel: e.target.value })}
+                      style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1' }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {editingTier.tierType !== 'FREE_SHIPPING' && (
+                <>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px' }}>Link Catalog Gift Product (Optional)</label>
+                    <select
+                      value={editingTier.giftProductId || ''}
+                      onChange={(e) => {
+                        const chosen = catalogProducts.find((p) => p.id === e.target.value);
+                        setEditingTier({
+                          ...editingTier,
+                          giftProductId: e.target.value,
+                          title: chosen ? chosen.title : editingTier.title,
+                          giftImageUrl: chosen?.images?.[0]?.url || editingTier.giftImageUrl,
+                        });
+                      }}
+                      style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #D6D3D1', backgroundColor: '#FFF' }}
+                    >
+                      <option value="">-- Custom Gift / Keep Existing --</option>
+                      {catalogProducts.map((p) => (
+                        <option key={p.id} value={p.id}>{p.title}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <ImageUploadField
+                    label="Reward Gift Image"
+                    recommendedWidth={400}
+                    recommendedHeight={400}
+                    aspectRatioText="1:1 Square"
+                    responsiveSpecs={{
+                      desktop: '56×56 px checkout + 64×64 drawer',
+                      tablet: '56×56 px drawer & summary',
+                      mobile: '46×46 px compact cart row',
+                    }}
+                    value={editingTier.giftImageUrl || ''}
+                    onChange={(url) => setEditingTier({ ...editingTier, giftImageUrl: url })}
+                    previewHeight={80}
+                  />
+                </>
+              )}
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={editingTier.isEnabled !== false}
+                  onChange={(e) => setEditingTier({ ...editingTier, isEnabled: e.target.checked })}
+                  style={{ accentColor: '#C8822A' }}
+                />
+                Enable this tier on Storefront
+              </label>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+                <button type="button" onClick={() => setEditingTier(null)} className="btn btn-secondary" style={{ fontSize: '0.85rem' }}>
+                  Cancel
+                </button>
+                <button type="submit" disabled={isSavingTier} className="btn btn-primary" style={{ fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <Save size={15} /> {isSavingTier ? 'Saving...' : 'Save Tier'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteConfirm && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1040,
+            backgroundColor: 'rgba(28, 25, 23, 0.65)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteConfirm(null);
+          }}
+        >
+          <div style={{ backgroundColor: '#FFF', borderRadius: '16px', width: '100%', maxWidth: '420px', padding: '24px', boxShadow: '0 24px 60px rgba(0,0,0,0.28)' }}>
+            <h3 style={{ fontFamily: 'Georgia, serif', fontSize: '1.25rem', color: '#1C1917', margin: '0 0 8px' }}>
+              Confirm Deletion
+            </h3>
+            <p style={{ fontSize: '0.88rem', color: '#6B635B', margin: '0 0 20px', lineHeight: 1.5 }}>
+              Remove {deleteConfirm.kind === 'coupon' ? `coupon "${deleteConfirm.item.code}"` : `automated tier "${deleteConfirm.item.title}"`} permanently?
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button type="button" onClick={() => setDeleteConfirm(null)} className="btn btn-secondary" style={{ fontSize: '0.85rem' }}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                style={{
+                  padding: '9px 16px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#B91C1C',
+                  color: '#FFF',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Delete Permanently
+              </button>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Edit Permanent Offer Modal */}
       {editingOffer && (
@@ -944,6 +1655,11 @@ export default function AdminPromotionsPage() {
                             recommendedWidth={400}
                             recommendedHeight={400}
                             aspectRatioText="1:1 Square"
+                            responsiveSpecs={{
+                              desktop: '76×92 px offer shelf slot',
+                              tablet: '72×86 px offer shelf slot',
+                              mobile: '62×82 px offer shelf slot',
+                            }}
                             value={gift.imageUrl || ''}
                             onChange={(url) => updateGift({ imageUrl: url })}
                           />

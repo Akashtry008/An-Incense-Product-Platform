@@ -977,9 +977,14 @@ export default function AdminBlogsPage() {
                   recommendedWidth={1200}
                   recommendedHeight={800}
                   aspectRatioText="3:2 Landscape"
+                  responsiveSpecs={{
+                    desktop: '3-col card (220px H) + 900px reader',
+                    tablet: '2-col card (200px H)',
+                    mobile: '100% × 180px card',
+                  }}
                   value={formData.coverImage}
                   onChange={(url) => setFormData({ ...formData, coverImage: url })}
-                  helperText="Use authentic temple or puja imagery. High quality 1200x800 recommended."
+                  helperText="Use authentic temple or puja imagery. High quality 1200×800 px recommended."
                 />
               </div>
 

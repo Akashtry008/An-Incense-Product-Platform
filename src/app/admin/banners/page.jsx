@@ -719,6 +719,11 @@ export default function AdminBannersPage() {
               recommendedWidth={240}
               recommendedHeight={60}
               aspectRatioText="4:1 Horizontal"
+              responsiveSpecs={{
+                desktop: `${brandSettings.logoWidth || 180}×${brandSettings.logoHeight || 44} px bar`,
+                tablet: '160×40 px bar',
+                mobile: '130×36 px compact bar',
+              }}
               value={brandSettings.brandLogo}
               onChange={(url) => setBrandSettings({ ...brandSettings, brandLogo: url })}
               helperText="Transparent PNG or SVG recommended. Displays prominently in the top navigation bar."
@@ -732,6 +737,11 @@ export default function AdminBannersPage() {
               recommendedWidth={512}
               recommendedHeight={512}
               aspectRatioText="1:1 High-Res Square"
+              responsiveSpecs={{
+                desktop: '44×44 px emblem & tab icon',
+                tablet: '40×40 px emblem',
+                mobile: '34×34 px + PWA icon',
+              }}
               value={brandSettings.brandEmblem}
               onChange={(url) => setBrandSettings({ ...brandSettings, brandEmblem: url })}
               helperText="Square emblem used for browser tab favicon, mobile bookmarks, and PWA icon."
@@ -932,6 +942,14 @@ export default function AdminBannersPage() {
                   {slide.mediaType === 'video' && (
                     <VideoUploadField
                       label="Hero Video Background (MP4 / WebM)"
+                      recommendedWidth={Number(slide.targetWidth) || 1920}
+                      recommendedHeight={Number(slide.targetHeight) || 800}
+                      aspectRatioText="Widescreen Hero Video"
+                      responsiveSpecs={{
+                        desktop: `${slide.containerMode === 'boxed' ? `${slide.maxWidth || 1240}px` : '100vw'} × ${slide.desktopHeight || 520}px`,
+                        tablet: `100vw × ${Math.round((slide.desktopHeight || 520) * 0.85)}px`,
+                        mobile: `100vw × ${slide.mobileHeight || 360}px`,
+                      }}
                       value={slide.videoUrl || ''}
                       onChange={(url) => handleSlideChange(idx, 'videoUrl', url)}
                       maxSizeMB={35}
@@ -953,9 +971,14 @@ export default function AdminBannersPage() {
                     recommendedWidth={Number(slide.targetWidth) || 1920}
                     recommendedHeight={Number(slide.targetHeight) || 800}
                     aspectRatioText={`${Number(slide.targetWidth) || 1920} × ${Number(slide.targetHeight) || 800}`}
+                    responsiveSpecs={{
+                      desktop: `${slide.containerMode === 'boxed' ? `${slide.maxWidth || 1240}px` : '100vw'} × ${slide.desktopHeight || 520}px`,
+                      tablet: `100vw × ${Math.round((slide.desktopHeight || 520) * 0.85)}px`,
+                      mobile: `100vw × ${slide.mobileHeight || 360}px`,
+                    }}
                     value={slide.imageUrl || ''}
                     onChange={(url) => handleSlideChange(idx, 'imageUrl', url)}
-                    helperText={`Target ${Number(slide.targetWidth) || 1920} × ${Number(slide.targetHeight) || 800} px. Renders at ${slide.desktopHeight || 520}px (desktop) / ${slide.mobileHeight || 360}px (mobile).`}
+                    helperText={`Target ${Number(slide.targetWidth) || 1920} × ${Number(slide.targetHeight) || 800} px.`}
                     required
                   />
                 </div>
@@ -1400,6 +1423,14 @@ export default function AdminBannersPage() {
                 {currHamper.mediaType === 'video' && (
                   <VideoUploadField
                     label="Festive Box Showcase Video"
+                    recommendedWidth={Number(currHamper.targetWidth) || 1280}
+                    recommendedHeight={Number(currHamper.targetHeight) || 720}
+                    aspectRatioText={currHamper.aspectRatio && currHamper.aspectRatio !== 'auto' ? currHamper.aspectRatio : '16:9 Showcase'}
+                    responsiveSpecs={{
+                      desktop: `${currHamper.posterMaxWidth || 1080}px × ${currHamper.mediaHeight || 280}px`,
+                      tablet: `100% × ${currHamper.mediaHeight || 280}px`,
+                      mobile: '100% × 220px stacked',
+                    }}
                     value={currHamper.videoUrl || ''}
                     onChange={(url) => handleHamperChange('videoUrl', url)}
                     maxSizeMB={35}
@@ -1421,9 +1452,14 @@ export default function AdminBannersPage() {
                   recommendedWidth={Number(currHamper.targetWidth) || 1000}
                   recommendedHeight={Number(currHamper.targetHeight) || 1000}
                   aspectRatioText={`${currHamper.aspectRatio && currHamper.aspectRatio !== 'auto' ? currHamper.aspectRatio : 'Custom'} (${Number(currHamper.targetWidth) || 1000}×${Number(currHamper.targetHeight) || 1000})`}
+                  responsiveSpecs={{
+                    desktop: `${currHamper.posterMaxWidth || 1080}px × ${currHamper.mediaHeight || 280}px`,
+                    tablet: `100% × ${currHamper.mediaHeight || 280}px`,
+                    mobile: '100% × 220px stacked',
+                  }}
                   value={currHamper.imageUrl || currHamper.image || ''}
                   onChange={(url) => handleHamperChange('imageUrl', url)}
-                  helperText={`Target ${Number(currHamper.targetWidth) || 1000} × ${Number(currHamper.targetHeight) || 1000} px. Card width ${currHamper.posterMaxWidth || 1080}px, media height ${currHamper.mediaHeight || 280}px.`}
+                  helperText={`Target ${Number(currHamper.targetWidth) || 1000} × ${Number(currHamper.targetHeight) || 1000} px.`}
                   required
                 />
               </div>
@@ -1729,6 +1765,14 @@ export default function AdminBannersPage() {
                     {sb.mediaType === 'video' && (
                       <VideoUploadField
                         label="Seasonal Panoramic Video Strip"
+                        recommendedWidth={Number(sb.targetWidth) || 1920}
+                        recommendedHeight={Number(sb.targetHeight) || 450}
+                        aspectRatioText="Panoramic Strip"
+                        responsiveSpecs={{
+                          desktop: `${sb.containerMode === 'full' ? '100vw' : `${sb.maxWidth || 1320}px`} × ${sb.stripHeight || 320}px`,
+                          tablet: `100% × ${Math.round((sb.stripHeight || 320) * 0.85)}px`,
+                          mobile: '100% × 240px strip',
+                        }}
                         value={sb.videoUrl || ''}
                         onChange={(url) => handleSeasonalChange(idx, 'videoUrl', url)}
                         maxSizeMB={35}
@@ -1750,9 +1794,14 @@ export default function AdminBannersPage() {
                       recommendedWidth={Number(sb.targetWidth) || 1920}
                       recommendedHeight={Number(sb.targetHeight) || 450}
                       aspectRatioText={`${Number(sb.targetWidth) || 1920} × ${Number(sb.targetHeight) || 450}`}
+                      responsiveSpecs={{
+                        desktop: `${sb.containerMode === 'full' ? '100vw' : `${sb.maxWidth || 1320}px`} × ${sb.stripHeight || 320}px`,
+                        tablet: `100% × ${Math.round((sb.stripHeight || 320) * 0.85)}px`,
+                        mobile: '100% × 240px strip',
+                      }}
                       value={sb.imageUrl || ''}
                       onChange={(url) => handleSeasonalChange(idx, 'imageUrl', url)}
-                      helperText={`Target ${Number(sb.targetWidth) || 1920} × ${Number(sb.targetHeight) || 450} px. Renders at ${sb.stripHeight || 320}px height.`}
+                      helperText={`Target ${Number(sb.targetWidth) || 1920} × ${Number(sb.targetHeight) || 450} px.`}
                       required
                     />
                   </div>

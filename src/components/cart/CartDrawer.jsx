@@ -1,13 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Link from '@/components/common/Link';
-import { X, Trash2, ArrowRight, CheckCircle2, Tag, ShoppingBag, Gift, MessageSquarePlus, Plus } from 'lucide-react';
+import { X, Trash2, ArrowRight, CheckCircle2, Tag, ShoppingBag, Gift, Plus } from 'lucide-react';
 import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
 import { formatPrice } from '@/lib/utils';
 import { db } from '@/lib/db';
-
-const FREE_GIFT_THRESHOLD = 999;
 
 export default function CartDrawer() {
   const navigate = useNavigate();
@@ -22,14 +20,11 @@ export default function CartDrawer() {
     removeItem,
     applyCoupon,
     removeCoupon,
-    cartNote,
-    setCartNote,
   } = useCart();
   const { openAuthModal } = useAuth();
 
   const [couponCode, setCouponCode] = useState('');
   const [isApplyingCoupon, setIsApplyingCoupon] = useState(false);
-  const [isNoteOpen, setIsNoteOpen] = useState(Boolean(cartNote));
   const [upsellProducts, setUpsellProducts] = useState([]);
 
   useEffect(() => {
@@ -50,7 +45,11 @@ export default function CartDrawer() {
     e.preventDefault();
     closeDrawer();
     try {
-      const res = await fetch('/api/auth/me');
+      const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+      const res = await fetch('/api/auth/me', {
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.user) {
@@ -73,12 +72,20 @@ export default function CartDrawer() {
     setCouponCode('');
   };
 
-  const freeShippingPct = Math.min(
-    100,
-    Math.round(((totals.freeShippingThreshold - totals.amountNeededForFreeShipping) / totals.freeShippingThreshold) * 100)
-  );
-  const amountNeededForGift = Math.max(0, FREE_GIFT_THRESHOLD - (totals.subtotal || 0));
-  const overallProgressPct = Math.min(100, Math.round(((totals.subtotal || 0) / FREE_GIFT_THRESHOLD) * 100));
+  const freeShipThreshold = Number(totals?.freeShippingThreshold || 0);
+  const freeGiftThreshold = Number(totals?.freeGiftThreshold || 0);
+  const hasShippingRule = totals?.hasShippingRule !== false && freeShipThreshold > 0;
+  const hasGiftRule = totals?.hasGiftRule === true && freeGiftThreshold > 0;
+
+  const freeShippingPct = hasShippingRule
+    ? Math.min(100, Math.round(((freeShipThreshold - (totals?.amountNeededForFreeShipping || 0)) / freeShipThreshold) * 100))
+    : 100;
+  const amountNeededForGift = hasGiftRule
+    ? Math.max(0, Number(totals?.amountNeededForGift ?? (freeGiftThreshold - (totals?.subtotal || 0))))
+    : 0;
+  const overallProgressPct = hasGiftRule
+    ? Math.min(100, Math.round(((totals?.subtotal || 0) / freeGiftThreshold) * 100))
+    : freeShippingPct;
 
   const cartProductIds = new Set((cart?.items || []).map((i) => i.productId || i.product?.id));
   const recommendedUpsells = upsellProducts
@@ -101,34 +108,41 @@ export default function CartDrawer() {
         </div>
 
         {/* Dual-Tier Free Shipping + Free Sacred Gift Milestone Meter */}
-        <div style={{ padding: '14px 24px', backgroundColor: '#FAF8F5', borderBottom: '1px solid var(--border-color)' }}>
-          <div className="free-shipping-bar">
-            {totals.amountNeededForFreeShipping > 0 ? (
-              <p>
-                Add <strong>{formatPrice(totals.amountNeededForFreeShipping)}</strong> more to unlock{' '}
-                <strong>FREE Pan-India Delivery!</strong>
-              </p>
-            ) : amountNeededForGift > 0 ? (
-              <p style={{ color: '#9B3828', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Gift size={15} /> Free Delivery Unlocked! Add <strong>{formatPrice(amountNeededForGift)}</strong> for a <strong>Free Sacred Gift</strong>
-              </p>
-            ) : (
-              <p style={{ color: '#1E5E3A', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <CheckCircle2 size={16} /> Free Delivery &amp; Complimentary Sacred Gift Unlocked!
-              </p>
-            )}
-            <div className="progress-track" style={{ position: 'relative' }}>
-              <div
-                className="progress-fill"
-                style={{ width: `${totals.amountNeededForFreeShipping > 0 ? freeShippingPct : overallProgressPct}%` }}
-              />
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: '#78716C', marginTop: '5px' }}>
-              <span>Free Shipping ({formatPrice(totals.freeShippingThreshold)})</span>
-              <span>Free Trial Gift ({formatPrice(FREE_GIFT_THRESHOLD)})</span>
+        {(hasShippingRule || hasGiftRule) && (
+          <div style={{ padding: '14px 24px', backgroundColor: '#FAF8F5', borderBottom: '1px solid var(--border-color)' }}>
+            <div className="free-shipping-bar">
+              {hasShippingRule && totals.amountNeededForFreeShipping > 0 ? (
+                <p>
+                  Add <strong>{formatPrice(totals.amountNeededForFreeShipping)}</strong> more to unlock{' '}
+                  <strong>FREE Pan-India Delivery!</strong>
+                </p>
+              ) : hasGiftRule && amountNeededForGift > 0 ? (
+                <p style={{ color: '#9B3828', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Gift size={15} /> {hasShippingRule ? 'Free Delivery Unlocked! ' : ''}Add <strong>{formatPrice(amountNeededForGift)}</strong> for <strong>{totals.freeGiftTitle || 'Free Sacred Gift'}</strong>
+                </p>
+              ) : (
+                <p style={{ color: '#1E5E3A', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <CheckCircle2 size={16} />
+                  {hasShippingRule && hasGiftRule
+                    ? 'Free Delivery & Complimentary Sacred Gift Unlocked!'
+                    : hasGiftRule
+                    ? `${totals.freeGiftTitle || 'Complimentary Sacred Gift'} Unlocked!`
+                    : 'Free Pan-India Delivery Unlocked!'}
+                </p>
+              )}
+              <div className="progress-track" style={{ position: 'relative' }}>
+                <div
+                  className="progress-fill"
+                  style={{ width: `${hasShippingRule && totals.amountNeededForFreeShipping > 0 ? freeShippingPct : overallProgressPct}%` }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: '#78716C', marginTop: '5px' }}>
+                {hasShippingRule && <span>Free Shipping ({formatPrice(freeShipThreshold)})</span>}
+                {hasGiftRule && <span>Free Gift ({formatPrice(freeGiftThreshold)})</span>}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {/* Items List */}
         <div className="cart-drawer-body">
@@ -183,6 +197,21 @@ export default function CartDrawer() {
                             REFILL 15% OFF
                           </span>
                         )}
+                        {item.isPureCombo && (
+                          <span
+                            style={{
+                              marginLeft: '6px',
+                              backgroundColor: '#FAF0E4',
+                              color: '#9D6616',
+                              fontWeight: 700,
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              fontSize: '0.67rem',
+                            }}
+                          >
+                            PURE COMBO
+                          </span>
+                        )}
                         {item.isGiftItem && (
                           <span
                             style={{
@@ -199,6 +228,20 @@ export default function CartDrawer() {
                           </span>
                         )}
                       </p>
+                      {item.isPureCombo && (
+                        <div style={{ marginTop: '6px', padding: '6px 8px', borderRadius: '8px', backgroundColor: '#FAF7F2', border: '1px solid #EAE0D0', fontSize: '0.72rem', color: '#44403C' }}>
+                          {(item.comboItems || []).map((sub, idx) => (
+                            <div key={`${sub.productId}-${idx}`} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              • {sub.title} <span style={{ color: '#78716C' }}>({sub.variantTitle})</span>
+                            </div>
+                          ))}
+                          {(item.freeGifts || []).map((fg, gIdx) => (
+                            <div key={`${fg.id}-${gIdx}`} style={{ color: '#1E5E3A', fontWeight: 600, marginTop: '2px' }}>
+                              + {fg.title} • FREE
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '8px' }}>
@@ -206,7 +249,7 @@ export default function CartDrawer() {
                         <span style={{ fontSize: '0.875rem', fontWeight: 600, color: '#1E5E3A' }}>
                           FREE
                         </span>
-                      ) : item.isBundleItem ? (
+                      ) : item.isBundleItem && !item.isPureCombo ? (
                         <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#A3681C', backgroundColor: '#FDF6EC', padding: '2px 8px', borderRadius: '999px' }}>
                           Bundle Qty: {item.quantity || 1}
                         </span>
@@ -312,46 +355,6 @@ export default function CartDrawer() {
                   );
                 })}
               </div>
-            </div>
-          )}
-
-          {/* Gift Message / Special Pooja Request Note */}
-          {cart && cart.items.length > 0 && (
-            <div style={{ marginTop: '14px' }}>
-              <button
-                type="button"
-                onClick={() => setIsNoteOpen((prev) => !prev)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontSize: '0.8rem',
-                  fontWeight: 600,
-                  color: '#6B635B',
-                  padding: '4px 0',
-                }}
-              >
-                <MessageSquarePlus size={14} color="#C8822A" />
-                {cartNote ? 'Edit Gift / Pooja Note' : 'Add a Gift Message or Pooja Instruction'}
-              </button>
-              {isNoteOpen && (
-                <textarea
-                  rows={2}
-                  value={cartNote}
-                  onChange={(e) => setCartNote(e.target.value)}
-                  placeholder="Optional: Add gift greeting card text or delivery instruction..."
-                  style={{
-                    width: '100%',
-                    marginTop: '6px',
-                    padding: '8px 10px',
-                    borderRadius: '8px',
-                    border: '1px solid #D4C9B8',
-                    backgroundColor: '#FFF',
-                    fontSize: '0.8125rem',
-                    resize: 'vertical',
-                  }}
-                />
-              )}
             </div>
           )}
         </div>

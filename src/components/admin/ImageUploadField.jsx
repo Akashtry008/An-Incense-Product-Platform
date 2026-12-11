@@ -1,25 +1,42 @@
 import React, { useState, useRef } from 'react';
-import { UploadCloud, Image as ImageIcon, CheckCircle2, AlertTriangle, Trash2, ExternalLink, Loader2 } from 'lucide-react';
+import { UploadCloud, Image as ImageIcon, CheckCircle2, AlertTriangle, Trash2, ExternalLink, Loader2, Monitor, Tablet, Smartphone } from 'lucide-react';
+import { getAdminAuthHeaders } from '@/lib/utils';
+
+function formatSimplifiedRatio(w, h) {
+  if (!w || !h) return '';
+  const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
+  const g = gcd(Math.round(w), Math.round(h));
+  const rw = Math.round(w / g);
+  const rh = Math.round(h / g);
+  if (rw <= 20 && rh <= 20) return `${rw}:${rh}`;
+  return `${(w / h).toFixed(2)}:1`;
+}
+
+function buildDefaultResponsiveSpecs(w, h) {
+  const desktopW = Math.min(w, 1280);
+  const desktopH = Math.round((desktopW / Math.max(w, 1)) * h);
+  const tabW = Math.min(w, 768);
+  const tabH = Math.round((tabW / Math.max(w, 1)) * h);
+  const mobW = Math.min(w, 390);
+  const mobH = Math.round((mobW / Math.max(w, 1)) * h);
+  return {
+    desktop: `Up to ${w}×${h} px (${desktopW}×${desktopH} scale)`,
+    tablet: `~${tabW}×${tabH} px`,
+    mobile: `~${mobW}×${mobH} px`,
+  };
+}
 
 /**
  * ImageUploadField
- * Reusable Admin image uploader that specifies required fixed dimensions,
- * checks uploaded image resolution, and supports both direct device upload and URL paste.
- *
- * @param {string} label - Input label (e.g. "Product Image", "Hero Slide", "Brand Logo")
- * @param {number} recommendedWidth - Expected width in pixels (e.g. 800, 1920, 1000, 240)
- * @param {number} recommendedHeight - Expected height in pixels (e.g. 800, 800, 1000, 60)
- * @param {string} aspectRatioText - Aspect ratio description (e.g. "1:1 Square", "16:9 Widescreen")
- * @param {string} value - Current image URL
- * @param {function} onChange - Callback function(url)
- * @param {string} helperText - Optional advice (e.g. "Transparent PNG recommended")
- * @param {boolean} required - Whether image is required
+ * Reusable Admin image uploader that specifies required fixed & responsive dimensions,
+ * detects original image resolution, and supports both direct device upload and URL paste.
  */
 export default function ImageUploadField({
   label = 'Upload Image',
   recommendedWidth = 800,
   recommendedHeight = 800,
   aspectRatioText = '1:1 Square',
+  responsiveSpecs = null,
   value = '',
   onChange,
   helperText = '',
@@ -29,9 +46,12 @@ export default function ImageUploadField({
   const fileInputRef = useRef(null);
   const [isUploading, setIsUploading] = useState(false);
   const [detectedDims, setDetectedDims] = useState(null);
+  const [uploadedFileSize, setUploadedFileSize] = useState('');
   const [uploadError, setUploadError] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [mode, setMode] = useState('upload'); // 'upload' | 'url'
+
+  const effectiveResponsive = responsiveSpecs || buildDefaultResponsiveSpecs(recommendedWidth, recommendedHeight);
 
   // Measure dimensions of an image
   const inspectDimensions = (src) => {
@@ -57,6 +77,11 @@ export default function ImageUploadField({
 
     setUploadError('');
     setIsUploading(true);
+    setUploadedFileSize(
+      file.size >= 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+        : `${Math.max(1, Math.round(file.size / 1024))} KB`
+    );
 
     try {
       // 1. Measure local dimensions first
@@ -65,9 +90,13 @@ export default function ImageUploadField({
       await new Promise((resolve) => {
         img.onload = () => {
           setDetectedDims({ width: img.naturalWidth, height: img.naturalHeight });
+          URL.revokeObjectURL(objectUrl);
           resolve();
         };
-        img.onerror = () => resolve();
+        img.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          resolve();
+        };
         img.src = objectUrl;
       });
 
@@ -75,9 +104,8 @@ export default function ImageUploadField({
       const formData = new FormData();
       formData.append('file', file);
 
-      const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
-      const uploadHeaders = { 'X-Dev-Admin': 'true' };
-      if (token) uploadHeaders.Authorization = `Bearer ${token}`;
+      const uploadHeaders = getAdminAuthHeaders();
+      delete uploadHeaders['Content-Type'];
 
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
@@ -104,14 +132,10 @@ export default function ImageUploadField({
           const b64 = reader.result;
           // Try base64 endpoint
           try {
-            const b64Token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+            const b64Headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
             const b64Res = await fetch('/api/admin/upload-base64', {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Dev-Admin': 'true',
-                ...(b64Token ? { Authorization: `Bearer ${b64Token}` } : {}),
-              },
+              headers: b64Headers,
               body: JSON.stringify({ data: b64, filename: file.name }),
             });
             const b64Data = await b64Res.json();
@@ -161,6 +185,8 @@ export default function ImageUploadField({
   const getDimensionStatus = () => {
     if (!detectedDims) return null;
     const { width: w, height: h } = detectedDims;
+    const ratioLabel = formatSimplifiedRatio(w, h);
+    const sizeSuffix = uploadedFileSize ? ` • ${uploadedFileSize}` : '';
 
     const isExact = w === recommendedWidth && h === recommendedHeight;
     const targetRatio = recommendedWidth / recommendedHeight;
@@ -170,22 +196,22 @@ export default function ImageUploadField({
     if (isExact) {
       return {
         type: 'exact',
-        text: `✓ Exact Dimension: ${w} × ${h} px`,
+        text: `Original: ${w} × ${h} px (${ratioLabel})${sizeSuffix} — Exact Match`,
         color: '#15803D',
         bg: '#DCFCE7',
       };
     }
-    if (ratioDiff < 0.05) {
+    if (ratioDiff < 0.08) {
       return {
         type: 'match_ratio',
-        text: `✓ Aspect Ratio Matched: ${w} × ${h} px (Scales cleanly to ${recommendedWidth}×${recommendedHeight})`,
+        text: `Original: ${w} × ${h} px (${ratioLabel})${sizeSuffix} — Scales Cleanly`,
         color: '#15803D',
         bg: '#DCFCE7',
       };
     }
     return {
       type: 'warning',
-      text: `⚠️ Uploaded: ${w} × ${h} px (Target is ${recommendedWidth} × ${recommendedHeight} px)`,
+      text: `Original: ${w} × ${h} px (${ratioLabel})${sizeSuffix} — Target: ${recommendedWidth} × ${recommendedHeight} px`,
       color: '#B45309',
       bg: '#FEF3C7',
     };
@@ -210,7 +236,7 @@ export default function ImageUploadField({
           {label} {required && <span style={{ color: '#DC2626' }}>*</span>}
         </label>
 
-        {/* Required Fixed Size Tag */}
+        {/* Required Target Size Tag */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <span
             style={{
@@ -224,9 +250,31 @@ export default function ImageUploadField({
               letterSpacing: '0.02em',
             }}
           >
-            📏 Fixed Size: {recommendedWidth} × {recommendedHeight} px ({aspectRatioText})
+            Target: {recommendedWidth} × {recommendedHeight} px ({aspectRatioText})
           </span>
         </div>
+      </div>
+
+      {/* Responsive Breakpoint Rendering Specs */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '6px',
+          marginBottom: '8px',
+          fontSize: '0.69rem',
+          color: '#57534E',
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#F5F2EC', border: '1px solid #EAE2D6', borderRadius: '6px', padding: '2px 7px' }}>
+          <Monitor size={11} color="#C8822A" /> <strong>Desktop:</strong> {effectiveResponsive.desktop}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#F5F2EC', border: '1px solid #EAE2D6', borderRadius: '6px', padding: '2px 7px' }}>
+          <Tablet size={11} color="#C8822A" /> <strong>Tablet:</strong> {effectiveResponsive.tablet}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#F5F2EC', border: '1px solid #EAE2D6', borderRadius: '6px', padding: '2px 7px' }}>
+          <Smartphone size={11} color="#C8822A" /> <strong>Mobile:</strong> {effectiveResponsive.mobile}
+        </span>
       </div>
 
       {/* Mode Switcher Tabs */}

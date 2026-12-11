@@ -19,7 +19,7 @@ const INDIAN_STATES = [
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
-  const { cart, totals, refreshCart, cartNote, setCartNote } = useCart();
+  const { cart, totals, refreshCart } = useCart();
   const { showToast, showAlert } = useToast();
   const { user: authUser, openAuthModal } = useAuth();
 
@@ -39,14 +39,17 @@ export default function CheckoutPage() {
     state: 'Uttar Pradesh',
     postalCode: '',
     paymentMethod: 'RAZORPAY_UPI',
-    notes: cartNote || '',
   });
 
   // Verify Devotee Authentication on mount
   useEffect(() => {
     async function checkAuth() {
       try {
-        const res = await fetch('/api/auth/me');
+        const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+        const res = await fetch('/api/auth/me', {
+          credentials: 'include',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
         if (res.ok) {
           const data = await res.json();
           if (data.user) {
@@ -126,6 +129,14 @@ export default function CheckoutPage() {
   const handleCompleteOrder = async () => {
     if (!ensureAuthenticated()) return;
 
+    const hasPaidItem = (cart?.items || []).some(
+      (i) => !i.isGiftItem && Number(i.variant?.price ?? i.price ?? 0) > 0
+    );
+    if (!hasPaidItem || Number(totals?.grandTotal || 0) <= 0) {
+      showToast('Free gifts require purchasing the qualifying combo pack.', 'error');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const guestToken = typeof window !== 'undefined' ? localStorage.getItem('vp_guest_token') : '';
@@ -152,7 +163,6 @@ export default function CheckoutPage() {
               postalCode: formData.postalCode,
               country: 'IN',
             },
-            customerNotes: formData.notes,
             idempotencyKey,
           }),
         });
@@ -161,6 +171,11 @@ export default function CheckoutPage() {
           const data = await res.json();
           if (data && data.success && data.data?.order?.orderNumber) {
             orderNumber = data.data.order.orderNumber;
+          }
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          if (res.status >= 400 && res.status < 500) {
+            throw new Error(errData.detail || 'Order cannot be placed with current cart items.');
           }
         }
       } catch (netErr) {
@@ -193,7 +208,6 @@ export default function CheckoutPage() {
               postalCode: formData.postalCode,
               country: 'IN',
             },
-            customerNotes: formData.notes,
             idempotencyKey,
           });
           orderNumber = localOrder?.orderNumber;
@@ -204,7 +218,6 @@ export default function CheckoutPage() {
       }
 
       if (orderNumber) {
-        setCartNote('');
         await refreshCart();
         showToast('Sacred order placed successfully!', 'success');
         navigate(`/checkout/confirmation/${orderNumber}`);
@@ -602,7 +615,7 @@ export default function CheckoutPage() {
                 <button
                   type="button"
                   onClick={handleCompleteOrder}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || Number(totals?.grandTotal || 0) <= 0}
                   className="btn-primary btn-full"
                   style={{ padding: '16px', fontSize: '1.05rem' }}
                 >
@@ -628,26 +641,48 @@ export default function CheckoutPage() {
             </h3>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginBottom: '24px' }}>
-              {cart.items.map((item) => (
-                <div key={item.id} style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+              {cart.items.map((item) => {
+                const unitPrice = Number(item.variant?.price ?? item.price ?? 0);
+                const displayTitle = item.product?.title || item.title || 'Sacred Product';
+                const displayVariant = item.variant?.title || item.variantTitle || 'Standard Pack';
+                const displayImg =
+                  item.product?.images?.[0]?.url ||
+                  item.variant?.image ||
+                  item.image ||
+                  'https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=150&q=80';
+                return (
+                <div key={item.id} style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
                   <img
-                    src={item.product?.images?.[0]?.url || 'https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=150&q=80'}
-                    alt={item.product?.title}
-                    style={{ width: '56px', height: '56px', borderRadius: '6px', objectFit: 'cover' }}
+                    src={displayImg}
+                    alt={displayTitle}
+                    style={{ width: '56px', height: '56px', borderRadius: '6px', objectFit: 'cover', flexShrink: 0 }}
                   />
-                  <div style={{ flex: 1 }}>
-                    <h4 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#1C1917' }}>
-                      {item.product?.title}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <h4 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#1C1917', margin: '0 0 2px' }}>
+                      {displayTitle}
                     </h4>
-                    <p style={{ fontSize: '0.75rem', color: '#6B635B' }}>
-                      {item.variant?.title} × {item.quantity}
+                    <p style={{ fontSize: '0.75rem', color: '#6B635B', margin: 0 }}>
+                      {displayVariant} × {item.quantity}
                     </p>
+                    {item.isPureCombo && (
+                      <div style={{ marginTop: '5px', fontSize: '0.72rem', color: '#44403C' }}>
+                        {(item.comboItems || []).map((sub, idx) => (
+                          <div key={`${sub.productId}-${idx}`}>• {sub.title}</div>
+                        ))}
+                        {(item.freeGifts || []).map((fg, gIdx) => (
+                          <div key={`${fg.id}-${gIdx}`} style={{ color: '#1E5E3A', fontWeight: 600 }}>
+                            + {fg.title} (FREE)
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <span style={{ fontSize: '0.9375rem', fontWeight: 600 }}>
-                    {item.isGiftItem ? 'FREE' : formatPrice(item.variant?.price * item.quantity)}
+                  <span style={{ fontSize: '0.9375rem', fontWeight: 600, flexShrink: 0 }}>
+                    {item.isGiftItem ? 'FREE' : formatPrice(unitPrice * item.quantity)}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Calculations Breakdown */}

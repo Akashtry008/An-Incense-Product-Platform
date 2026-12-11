@@ -266,12 +266,17 @@ export default function AdminCollectionsPage() {
               <div>
                 <ImageUploadField
                   label="Collection Card Thumbnail"
-                  recommendedWidth={600}
-                  recommendedHeight={750}
-                  aspectRatioText="4:5 Portrait"
+                  recommendedWidth={800}
+                  recommendedHeight={600}
+                  aspectRatioText="4:3 Balanced Card"
+                  responsiveSpecs={{
+                    desktop: 'Balanced grid (210–220px H)',
+                    tablet: 'Balanced grid (190px H)',
+                    mobile: '2-col balanced (150–155px H)',
+                  }}
                   value={newCol.imageUrl}
                   onChange={(url) => setNewCol({ ...newCol, imageUrl: url })}
-                  helperText="Upload 600 × 750 px portrait image shown on category grid cards."
+                  helperText="Upload 800 × 600 px image for category and collection grid cards."
                   required
                 />
               </div>
@@ -282,6 +287,11 @@ export default function AdminCollectionsPage() {
                   recommendedWidth={1600}
                   recommendedHeight={500}
                   aspectRatioText="3.2:1 Wide Header"
+                  responsiveSpecs={{
+                    desktop: '100% × 280px header',
+                    tablet: '100% × 220px header',
+                    mobile: '100% × 180px header',
+                  }}
                   value={newCol.bannerUrl}
                   onChange={(url) => setNewCol({ ...newCol, bannerUrl: url })}
                   helperText="Upload 1600 × 500 px wide banner displayed at top of category page."
@@ -394,12 +404,17 @@ export default function AdminCollectionsPage() {
                 <div>
                   <ImageUploadField
                     label="Collection Card Thumbnail"
-                    recommendedWidth={600}
-                    recommendedHeight={750}
-                    aspectRatioText="4:5 Portrait"
+                    recommendedWidth={800}
+                    recommendedHeight={600}
+                    aspectRatioText="4:3 Balanced Card"
+                    responsiveSpecs={{
+                      desktop: 'Balanced grid (210–220px H)',
+                      tablet: 'Balanced grid (190px H)',
+                      mobile: '2-col balanced (150–155px H)',
+                    }}
                     value={editingCollection.imageUrl}
                     onChange={(url) => setEditingCollection({ ...editingCollection, imageUrl: url })}
-                    helperText="Upload 600 × 750 px portrait image shown on cards."
+                    helperText="Upload 800 × 600 px image for category and collection grid cards."
                     required
                   />
                 </div>
@@ -410,6 +425,11 @@ export default function AdminCollectionsPage() {
                     recommendedWidth={1600}
                     recommendedHeight={500}
                     aspectRatioText="3.2:1 Wide Header"
+                    responsiveSpecs={{
+                      desktop: '100% × 280px header',
+                      tablet: '100% × 220px header',
+                      mobile: '100% × 180px header',
+                    }}
                     value={editingCollection.bannerUrl}
                     onChange={(url) => setEditingCollection({ ...editingCollection, bannerUrl: url })}
                     helperText="Upload 1600 × 500 px wide banner displayed at top of category page."
