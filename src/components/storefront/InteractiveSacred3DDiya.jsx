@@ -5,88 +5,10 @@ import { useCart } from '@/context/CartContext';
 import { useToast } from '@/context/ToastContext';
 import { flyToDestination } from '@/lib/flyAnimation';
 
-// Web Audio API: Authentic Heavy Bronze Temple Bell (Ghanta) Synthesizer with Deep Echo & Reverberation
-function playAuthenticTempleBell() {
-  try {
-    const AudioContext = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContext) return;
-    const ctx = new AudioContext();
-    if (ctx.state === 'suspended') {
-      ctx.resume();
-    }
-    const now = ctx.currentTime;
-
-    // Authentic Panchadhatu / Ashtadhatu Temple Bell Inharmonic Partials (Tuned around 432Hz Om frequency)
-    const bellPartials = [
-      { freq: 216, gain: 0.38, decay: 4.8 },   // Hum tone (deep sanctum body resonance)
-      { freq: 432, gain: 0.55, decay: 4.4 },   // Prime fundamental
-      { freq: 434.5, gain: 0.40, decay: 4.2 }, // Split prime (creates authentic 2.5Hz acoustic flutter)
-      { freq: 518, gain: 0.28, decay: 3.6 },   // Tierce (minor 3rd)
-      { freq: 648, gain: 0.24, decay: 3.2 },   // Quint (5th)
-      { freq: 864, gain: 0.20, decay: 2.8 },   // Nominal (octave)
-      { freq: 1080, gain: 0.14, decay: 2.3 },  // Decime
-      { freq: 1296, gain: 0.10, decay: 1.8 },  // Duodecime
-      { freq: 2160, gain: 0.06, decay: 1.3 },  // Bronze shimmer
-      { freq: 3240, gain: 0.04, decay: 0.9 },  // Strike clapper overtone
-    ];
-
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(0.92, now);
-
-    // Initial clapper strike transient (sharp impact ping)
-    const bufferSize = Math.floor(ctx.sampleRate * 0.04);
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.007));
-    }
-    const strikeNoise = ctx.createBufferSource();
-    strikeNoise.buffer = buffer;
-    const strikeFilter = ctx.createBiquadFilter();
-    strikeFilter.type = 'bandpass';
-    strikeFilter.frequency.setValueAtTime(1450, now);
-    strikeFilter.Q.setValueAtTime(3.2, now);
-    const strikeGain = ctx.createGain();
-    strikeGain.gain.setValueAtTime(0.28, now);
-    strikeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
-
-    strikeNoise.connect(strikeFilter);
-    strikeFilter.connect(strikeGain);
-    strikeGain.connect(masterGain);
-    strikeNoise.start(now);
-
-    // Harmonic bronze oscillators with authentic exponential echo decay
-    bellPartials.forEach(({ freq, gain: pGain, decay }) => {
-      const osc = ctx.createOscillator();
-      const gainNode = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-
-      gainNode.gain.setValueAtTime(0, now);
-      gainNode.gain.linearRampToValueAtTime(pGain, now + 0.008);
-      gainNode.gain.exponentialRampToValueAtTime(0.00003, now + decay);
-
-      osc.connect(gainNode);
-      gainNode.connect(masterGain);
-
-      osc.start(now);
-      osc.stop(now + decay + 0.15);
-    });
-
-    masterGain.connect(ctx.destination);
-  } catch (err) {
-    console.error('Temple bell audio synthesis error:', err);
-  }
-}
-
 export default function InteractiveSacred3DDiya({ config }) {
   const mountRef = useRef(null);
   const canvasRef = useRef(null);
   const animFrameId = useRef(null);
-
-  // Devotional & Product States
-  const [isRinging, setIsRinging] = useState(false);
 
   const { addToCart } = useCart();
   const { showToast } = useToast();
@@ -115,8 +37,6 @@ export default function InteractiveSacred3DDiya({ config }) {
     ctaText: config?.ctaText || `Bring Akhand Diya Home — ₹${config?.price ?? 499}`,
     productId: config?.productId || 'prod-solid-brass-diya',
     variantId: config?.variantId || 'var-bd-01',
-    showTempleBell: config?.showTempleBell ?? true,
-    bellTooltip: config?.bellTooltip || 'Click to ring sacred temple bell (घण्टा नाद)',
   };
 
   // Three.js References
@@ -494,27 +414,6 @@ export default function InteractiveSacred3DDiya({ config }) {
     isDragging.current = false;
   };
 
-  // Ring the Authentic Temple Bell
-  const handleRingBell = (e) => {
-    e?.preventDefault();
-    playAuthenticTempleBell();
-    setIsRinging(true);
-
-    // Pulse light briefly
-    if (flameLightRef.current) {
-      flameLightRef.current.intensity = 4.8;
-      setTimeout(() => {
-        if (flameLightRef.current) flameLightRef.current.intensity = 2.4;
-      }, 600);
-    }
-
-    showToast?.('🔔 घण्टा नाद: Authentic Temple Bell echoed with divine blessings!', 'success');
-
-    setTimeout(() => {
-      setIsRinging(false);
-    }, 2800);
-  };
-
   // Add Diya to Cart
   const handleAddToCart = async (e) => {
     if (e) flyToDestination(e, 'cart');
@@ -586,7 +485,7 @@ export default function InteractiveSacred3DDiya({ config }) {
             </div>
           </div>
 
-          {/* Right Column: Title, Description, Price, Temple Bell Icon, & Bring Diya Home Action */}
+          {/* Right Column: Title, Description, Price, & Bring Diya Home Action */}
           <div
             style={{
               padding: 'clamp(16px, 2vw, 24px) 0',
@@ -691,96 +590,7 @@ export default function InteractiveSacred3DDiya({ config }) {
               </div>
             )}
 
-            {/* Above Temple Bell: Keep Icon Only (Click to Ring Echo Chime) */}
-            {data.showTempleBell && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '12px',
-                  marginBottom: '18px',
-                }}
-              >
-                <button
-                  onClick={handleRingBell}
-                  className="temple-bell-icon-only"
-                  title={data.bellTooltip}
-                  aria-label="Ring Temple Bell"
-                  style={{
-                    width: '46px',
-                    height: '46px',
-                    borderRadius: '50%',
-                    backgroundColor: '#FAF0E4',
-                    border: '1.5px solid #E8D5BF',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    position: 'relative',
-                    transformOrigin: 'top center',
-                    transform: isRinging ? 'rotate(16deg)' : 'rotate(0deg)',
-                    transition: 'transform 0.15s ease-in-out, box-shadow 0.2s',
-                    animation: isRinging ? 'bellOscillate 2.4s ease-out' : 'none',
-                    boxShadow: isRinging
-                      ? '0 0 20px rgba(200, 130, 42, 0.5)'
-                      : '0 2px 8px rgba(0,0,0,0.06)',
-                    flexShrink: 0,
-                  }}
-                >
-                  {/* Radiating sound waves on chime */}
-                  {isRinging && (
-                    <span
-                      style={{
-                        position: 'absolute',
-                        inset: '-6px',
-                        borderRadius: '50%',
-                        border: '2px solid rgba(200, 130, 42, 0.7)',
-                        animation: 'pingRing 1.6s infinite',
-                        pointerEvents: 'none',
-                      }}
-                    />
-                  )}
-
-                  {/* Handcrafted Golden Temple Bell Graphic */}
-                  <svg
-                    width="24"
-                    height="28"
-                    viewBox="0 0 32 36"
-                    fill="none"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    {/* Hanging Chain & Loop */}
-                    <circle cx="16" cy="4" r="2.5" stroke="#9A6216" strokeWidth="1.5" fill="none" />
-                    <line x1="16" y1="6.5" x2="16" y2="10" stroke="#9A6216" strokeWidth="2" strokeLinecap="round" />
-
-                    {/* Bell Dome & Flared Rim with Gold Gradients */}
-                    <path
-                      d="M16 10 C11 10 9 16 7 24 C6.5 26 5 27 5 28 C5 29.5 7 30 16 30 C25 30 27 29.5 27 28 C27 27 25.5 26 25 24 C23 16 21 10 16 10 Z"
-                      fill="url(#goldBellGradShowcase)"
-                      stroke="#8E5813"
-                      strokeWidth="1.2"
-                    />
-
-                    {/* Engraved Sacred Band */}
-                    <path d="M7.8 24.5 Q16 26.5 24.2 24.5" stroke="#FFE082" strokeWidth="1.4" fill="none" />
-
-                    {/* Hanging Clapper (Tongue) */}
-                    <circle cx="16" cy="32" r="2.2" fill="#8E5813" />
-
-                    <defs>
-                      <linearGradient id="goldBellGradShowcase" x1="5" y1="10" x2="27" y2="30" gradientUnits="userSpaceOnUse">
-                        <stop offset="0%" stopColor="#FCD34D" />
-                        <stop offset="35%" stopColor="#C8822A" />
-                        <stop offset="65%" stopColor="#FEF08A" />
-                        <stop offset="100%" stopColor="#996515" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                </button>
-              </div>
-            )}
-
-            {/* Direct Action Button (Only Button, no 'Ring Bell' button) */}
+            {/* Direct Action Button */}
             <button
               onClick={handleAddToCart}
               className="btn-primary"
@@ -802,25 +612,6 @@ export default function InteractiveSacred3DDiya({ config }) {
           </div>
         </div>
       </div>
-
-      {/* Bell Oscillation Animation */}
-      <style>{`
-        @keyframes bellOscillate {
-          0% { transform: rotate(0deg); }
-          15% { transform: rotate(-22deg); }
-          30% { transform: rotate(18deg); }
-          45% { transform: rotate(-12deg); }
-          60% { transform: rotate(8deg); }
-          75% { transform: rotate(-4deg); }
-          90% { transform: rotate(2deg); }
-          100% { transform: rotate(0deg); }
-        }
-        .temple-bell-icon-only:hover {
-          border-color: #C8822A !important;
-          background-color: #FAF4EB !important;
-          transform: translateY(-2px) scale(1.05);
-        }
-      `}</style>
     </section>
   );
 }

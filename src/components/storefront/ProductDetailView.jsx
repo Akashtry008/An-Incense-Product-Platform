@@ -26,6 +26,7 @@ import { useWishlist } from '@/context/WishlistContext';
 import { useToast } from '@/context/ToastContext';
 import { useAuth } from '@/context/AuthContext';
 import { formatPrice, calculateDiscount } from '@/lib/utils';
+import { verifyIndianPincodeLive } from '@/lib/validation';
 import { flyToDestination } from '@/lib/flyAnimation';
 import ProductCard from './ProductCard';
 import PermanentBundleBarModal from './PermanentBundleBarModal';
@@ -285,15 +286,22 @@ export default function ProductDetailView({
     openAuthModal({ mode: 'phone', redirectTo: '/checkout' });
   };
 
-  const checkPinCode = (e) => {
+  const checkPinCode = async (e) => {
     e.preventDefault();
-    if (!pinCode || pinCode.length !== 6 || !/^\d+$/.test(pinCode)) {
-      setPinStatus({ success: false, message: 'Please enter a valid 6-digit Indian PIN code' });
+    const cleaned = String(pinCode || '').replace(/\D/g, '').slice(0, 6);
+    setPinCode(cleaned);
+    setPinStatus({ success: true, message: 'Checking Indian PIN code availability...' });
+    const check = await verifyIndianPincodeLive(cleaned);
+    if (!check.valid) {
+      setPinStatus({ success: false, message: check.error || 'Please enter a valid 6-digit Indian PIN code' });
       return;
     }
+    const locLabel = [check.area, check.city || check.suggestedCity, check.state || check.suggestedState]
+      .filter(Boolean)
+      .join(', ');
     setPinStatus({
       success: true,
-      message: `Delivery available for PIN ${pinCode}! Estimated dispatch within 24 hrs (Transit: 2-3 business days).`,
+      message: `Delivery available for PIN ${check.pin}${locLabel ? ` (${locLabel})` : ''}! Dispatches within 24 hrs (Transit: 2-4 business days).`,
     });
   };
 

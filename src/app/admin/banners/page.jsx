@@ -8,8 +8,6 @@ import {
   Save,
   Eye,
   Flame,
-  Bell,
-  Volume2,
   Check,
   ShoppingBag,
   EyeOff,
@@ -48,11 +46,8 @@ export default function AdminBannersPage() {
     ctaText: 'Bring Akhand Diya Home — ₹499',
     productId: 'prod-solid-brass-diya',
     variantId: 'var-bd-01',
-    showTempleBell: true,
-    bellTooltip: 'Click to ring sacred temple bell (घण्टा नाद)',
   });
   const [isSavingDiya, setIsSavingDiya] = useState(false);
-  const [isBellRingingPreview, setIsBellRingingPreview] = useState(false);
   const [brandSettings, setBrandSettings] = useState({
     brandName: 'VedaPavitra',
     brandTagline: 'Pure Vedic Samagri & Devotional Essentials',
@@ -318,45 +313,6 @@ export default function AdminBannersPage() {
       }
     } finally {
       setIsSavingDiya(false);
-    }
-  };
-
-  const testBellAudio = () => {
-    try {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContext) return;
-      const ctx = new AudioContext();
-      if (ctx.state === 'suspended') ctx.resume();
-      const now = ctx.currentTime;
-      const bellPartials = [
-        { freq: 216, gain: 0.38, decay: 4.8 },
-        { freq: 432, gain: 0.55, decay: 4.4 },
-        { freq: 434.5, gain: 0.40, decay: 4.2 },
-        { freq: 518, gain: 0.28, decay: 3.6 },
-        { freq: 648, gain: 0.24, decay: 3.2 },
-        { freq: 864, gain: 0.20, decay: 2.8 },
-      ];
-      const masterGain = ctx.createGain();
-      masterGain.gain.setValueAtTime(0.85, now);
-      masterGain.connect(ctx.destination);
-      bellPartials.forEach(({ freq, gain: pGain, decay }) => {
-        const osc = ctx.createOscillator();
-        const gNode = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, now);
-        gNode.gain.setValueAtTime(0, now);
-        gNode.gain.linearRampToValueAtTime(pGain, now + 0.008);
-        gNode.gain.exponentialRampToValueAtTime(0.00003, now + decay);
-        osc.connect(gNode);
-        gNode.connect(masterGain);
-        osc.start(now);
-        osc.stop(now + decay + 0.15);
-      });
-      setIsBellRingingPreview(true);
-      showToast?.('🔔 Sanctum Temple Bell chime echoed!', 'success');
-      setTimeout(() => setIsBellRingingPreview(false), 2400);
-    } catch (err) {
-      console.error(err);
     }
   };
 
@@ -1914,7 +1870,7 @@ export default function AdminBannersPage() {
               </h2>
             </div>
             <p style={{ margin: 0, fontSize: '0.875rem', color: '#6B635B' }}>
-              Configure live storefront visibility, pricing, Vedic description, 4 sacred highlights, and interactive temple bell echo sound.
+              Configure live storefront visibility, pricing, Vedic description, and 4 sacred highlights.
             </p>
           </div>
 
@@ -2158,65 +2114,6 @@ export default function AdminBannersPage() {
               </div>
             </div>
 
-            {/* Sacred Temple Bell Settings & Audio Test */}
-            <div
-              style={{
-                backgroundColor: '#FAF7F2',
-                borderRadius: '10px',
-                padding: '14px 16px',
-                border: '1px solid #EAE3D6',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, color: '#1C1917' }}>
-                  <input
-                    type="checkbox"
-                    checked={diyaShowcase.showTempleBell !== false}
-                    onChange={(e) => handleDiyaChange('showTempleBell', e.target.checked)}
-                    style={{ accentColor: '#C8822A', width: '16px', height: '16px' }}
-                  />
-                  <span>Enable Sacred Temple Bell Chime (घण्टा नाद)</span>
-                </label>
-
-                <button
-                  type="button"
-                  onClick={testBellAudio}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '6px 12px',
-                    borderRadius: '6px',
-                    backgroundColor: '#FAF0E4',
-                    border: '1px solid #E8D5BF',
-                    color: '#9A6216',
-                    fontSize: '0.78rem',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <Volume2 size={14} />
-                  <span>Test Chime</span>
-                </button>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#6B635B', marginBottom: '3px' }}>
-                  Bell Icon Tooltip / Hover Label
-                </label>
-                <input
-                  type="text"
-                  value={diyaShowcase.bellTooltip || ''}
-                  onChange={(e) => handleDiyaChange('bellTooltip', e.target.value)}
-                  placeholder="Click to ring sacred temple bell (घण्टा नाद)"
-                  style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', border: '1px solid #D6D3D1', fontSize: '0.8rem' }}
-                />
-              </div>
-            </div>
-
             {/* Dedicated Save Button */}
             <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
               <button
@@ -2341,32 +2238,6 @@ export default function AdminBannersPage() {
                     </div>
                   ))}
                 </div>
-
-                {/* Bell Icon in Preview */}
-                {diyaShowcase.showTempleBell !== false && (
-                  <div style={{ marginBottom: '12px' }}>
-                    <button
-                      type="button"
-                      onClick={testBellAudio}
-                      title={diyaShowcase.bellTooltip}
-                      style={{
-                        width: '38px',
-                        height: '38px',
-                        borderRadius: '50%',
-                        backgroundColor: '#FAF0E4',
-                        border: '1.5px solid #E8D5BF',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        transform: isBellRingingPreview ? 'rotate(16deg)' : 'rotate(0deg)',
-                        transition: 'transform 0.15s ease',
-                      }}
-                    >
-                      <Bell size={18} color="#9A6216" />
-                    </button>
-                  </div>
-                )}
 
                 {/* Button in Preview */}
                 <button

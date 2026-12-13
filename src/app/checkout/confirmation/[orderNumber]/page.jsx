@@ -13,10 +13,14 @@ export default function OrderConfirmationPage({ params }) {
 
   useEffect(() => {
     if (!orderNumber) return;
-    fetch(`/api/orders/${orderNumber}`)
-      .then((r) => r.json())
+    const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+    fetch(`/api/orders/${orderNumber}`, {
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data.order) setOrder(data.order);
+        if (data?.order) setOrder(data.order);
       })
       .catch((e) => console.error('Error fetching order from FastAPI:', e));
   }, [orderNumber]);

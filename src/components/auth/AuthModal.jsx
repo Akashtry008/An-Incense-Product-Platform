@@ -3,6 +3,7 @@ import Link from '@/components/common/Link';
 import { X, AlertCircle, CheckCircle2, ArrowLeft } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
+import { validatePerfectEmail, validateIndianPhone } from '@/lib/validation';
 
 export default function AuthModal() {
   const {
@@ -86,10 +87,20 @@ export default function AuthModal() {
 
   const handlePhoneSubmit = async (e) => {
     e.preventDefault();
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length !== 10) {
-      setErrorMsg('Please enter a valid 10-digit mobile number.');
+    const phoneCheck = validateIndianPhone(phone, { required: true });
+    if (!phoneCheck.valid) {
+      setErrorMsg(phoneCheck.error);
       return;
+    }
+
+    let cleanedEmail = '';
+    if (needsProfile && profileEmail.trim()) {
+      const emailCheck = validatePerfectEmail(profileEmail, { required: false });
+      if (!emailCheck.valid) {
+        setErrorMsg(emailCheck.error);
+        return;
+      }
+      cleanedEmail = emailCheck.value;
     }
 
     setIsLoading(true);
@@ -99,9 +110,9 @@ export default function AuthModal() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          phone: digits,
+          phone: phoneCheck.digits,
           firstName: needsProfile ? profileName.trim() : '',
-          email: needsProfile ? profileEmail.trim() : '',
+          email: cleanedEmail,
           notifyOffers,
         }),
       });
@@ -125,16 +136,26 @@ export default function AuthModal() {
 
   const handleEmailLogin = async (e) => {
     e.preventDefault();
+    const emailCheck = validatePerfectEmail(email, { required: true });
+    if (!emailCheck.valid) {
+      setErrorMsg(emailCheck.error);
+      return;
+    }
     setIsLoading(true);
     setErrorMsg('');
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: emailCheck.value, password }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || 'Invalid email or password');
+      if (!res.ok) {
+        if (res.status >= 500) {
+          throw new Error(data.detail || 'Server is temporarily unavailable. Please try again in a moment.');
+        }
+        throw new Error(data.detail || 'Invalid email or password');
+      }
 
       showToast?.('Welcome back! Signed in successfully.', 'success');
       handleAuthSuccess(data);
@@ -147,6 +168,20 @@ export default function AuthModal() {
 
   const handleEmailRegister = async (e) => {
     e.preventDefault();
+    const emailCheck = validatePerfectEmail(email, { required: true });
+    if (!emailCheck.valid) {
+      setErrorMsg(emailCheck.error);
+      return;
+    }
+    const phoneCheck = validateIndianPhone(phone, { required: Boolean(phone.trim()) });
+    if (phone.trim() && !phoneCheck.valid) {
+      setErrorMsg(phoneCheck.error);
+      return;
+    }
+    if (!firstName.trim() || firstName.trim().length < 2) {
+      setErrorMsg('Please enter your first name (minimum 2 characters).');
+      return;
+    }
     setIsLoading(true);
     setErrorMsg('');
     try {
@@ -154,10 +189,10 @@ export default function AuthModal() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          firstName,
-          lastName,
-          email,
-          phone,
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          email: emailCheck.value,
+          phone: phoneCheck.digits,
           password,
         }),
       });
@@ -175,6 +210,11 @@ export default function AuthModal() {
 
   const handleForgotSubmit = async (e) => {
     e.preventDefault();
+    const emailCheck = validatePerfectEmail(email, { required: true });
+    if (!emailCheck.valid) {
+      setErrorMsg(emailCheck.error);
+      return;
+    }
     setIsLoading(true);
     setErrorMsg('');
     setInfoMsg('');
@@ -183,7 +223,7 @@ export default function AuthModal() {
         const res = await fetch('/api/auth/forgot-password', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email }),
+          body: JSON.stringify({ email: emailCheck.value }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || 'Unable to send reset code');
@@ -197,7 +237,7 @@ export default function AuthModal() {
         const res = await fetch('/api/auth/reset-password', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, code: resetCode, newPassword }),
+          body: JSON.stringify({ email: emailCheck.value, code: resetCode.trim(), newPassword }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || 'Invalid reset code');

@@ -778,44 +778,59 @@ export default function AdminUsersPage() {
                       <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#44403C', marginBottom: '8px' }}>
                         Platform Role Privileges
                       </label>
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateRole(selectedUser.id, 'CUSTOMER')}
-                          disabled={isUpdatingSecurity || selectedUser.role === 'CUSTOMER'}
-                          style={{
-                            flex: 1,
-                            padding: '6px 10px',
-                            fontSize: '0.78rem',
-                            fontWeight: 600,
-                            borderRadius: '6px',
-                            border: '1px solid #D1D5DB',
-                            backgroundColor: selectedUser.role === 'CUSTOMER' ? '#F3F4F6' : '#FFF',
-                            color: '#374151',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Devotee (Customer)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateRole(selectedUser.id, 'ADMIN')}
-                          disabled={isUpdatingSecurity || selectedUser.role === 'ADMIN' || selectedUser.role === 'SUPER_ADMIN'}
-                          style={{
-                            flex: 1,
-                            padding: '6px 10px',
-                            fontSize: '0.78rem',
-                            fontWeight: 600,
-                            borderRadius: '6px',
-                            border: '1px solid #F3DFC1',
-                            backgroundColor: (selectedUser.role === 'ADMIN' || selectedUser.role === 'SUPER_ADMIN') ? '#FAF0E4' : '#FFF',
-                            color: '#9B3828',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          👑 Store Admin
-                        </button>
-                      </div>
+                      {(() => {
+                        const isPrimarySuperAdmin =
+                          selectedUser.email === 'admin@vedapavitra.com' || selectedUser.role === 'SUPER_ADMIN';
+                        return (
+                          <>
+                            <div style={{ display: 'flex', gap: '8px' }}>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateRole(selectedUser.id, 'CUSTOMER')}
+                                disabled={isUpdatingSecurity || selectedUser.role === 'CUSTOMER' || isPrimarySuperAdmin}
+                                title={isPrimarySuperAdmin ? 'Primary Super Admin cannot be demoted to Customer' : 'Set role to Devotee (Customer)'}
+                                style={{
+                                  flex: 1,
+                                  padding: '6px 10px',
+                                  fontSize: '0.78rem',
+                                  fontWeight: 600,
+                                  borderRadius: '6px',
+                                  border: '1px solid #D1D5DB',
+                                  backgroundColor: selectedUser.role === 'CUSTOMER' ? '#F3F4F6' : '#FFF',
+                                  color: isPrimarySuperAdmin ? '#9CA3AF' : '#374151',
+                                  cursor: isPrimarySuperAdmin ? 'not-allowed' : 'pointer',
+                                  opacity: isPrimarySuperAdmin ? 0.65 : 1,
+                                }}
+                              >
+                                Devotee (Customer)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateRole(selectedUser.id, 'ADMIN')}
+                                disabled={isUpdatingSecurity || selectedUser.role === 'ADMIN' || selectedUser.role === 'SUPER_ADMIN'}
+                                style={{
+                                  flex: 1,
+                                  padding: '6px 10px',
+                                  fontSize: '0.78rem',
+                                  fontWeight: 600,
+                                  borderRadius: '6px',
+                                  border: '1px solid #F3DFC1',
+                                  backgroundColor: (selectedUser.role === 'ADMIN' || selectedUser.role === 'SUPER_ADMIN') ? '#FAF0E4' : '#FFF',
+                                  color: '#9B3828',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                👑 Store Admin
+                              </button>
+                            </div>
+                            {isPrimarySuperAdmin && (
+                              <p style={{ margin: '8px 0 0', fontSize: '0.72rem', color: '#78716C' }}>
+                                Primary Super Admin is protected from demotion. Promoted Store Admins can be switched back to Customer anytime.
+                              </p>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -823,10 +838,10 @@ export default function AdminUsersPage() {
                   <div style={{ padding: '18px', borderRadius: '10px', border: '1px solid #EAE3D6', backgroundColor: '#FFF' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
                       <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#44403C', margin: 0 }}>
-                        Current Password (Audit) & Password Reset
+                        Account Password Security &amp; Reset
                       </label>
-                      <span style={{ fontFamily: 'monospace', fontSize: '0.85rem', color: '#B45309', backgroundColor: '#FEF3C7', padding: '2px 8px', borderRadius: '4px' }}>
-                        Current: {selectedUser.password || 'vedic123'}
+                      <span style={{ fontFamily: 'monospace', fontSize: '0.8rem', color: '#166534', backgroundColor: '#DCFCE7', padding: '2px 8px', borderRadius: '4px' }}>
+                        Encrypted (bcrypt)
                       </span>
                     </div>
 

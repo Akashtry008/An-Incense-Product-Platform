@@ -41,7 +41,6 @@ export function getAdminAuthHeaders(extraHeaders = {}) {
   const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
   return {
     'Content-Type': 'application/json',
-    'X-Dev-Admin': 'true',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...extraHeaders,
   };

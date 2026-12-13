@@ -20,6 +20,13 @@ import {
 import { useToast } from '@/context/ToastContext';
 import { useWishlist } from '@/context/WishlistContext';
 import { useAuth } from '@/context/AuthContext';
+import {
+  INDIAN_STATES,
+  normalizeIndianPhone,
+  validateIndianPincode,
+  verifyIndianPincodeLive,
+  validateShippingAddress,
+} from '@/lib/validation';
 
 export default function AccountDashboardPage() {
   const navigate = useNavigate();
@@ -45,6 +52,8 @@ export default function AccountDashboardPage() {
     postalCode: '',
   });
   const [isSavingAddress, setIsSavingAddress] = useState(false);
+  const [addressErrors, setAddressErrors] = useState({});
+  const [pinLookup, setPinLookup] = useState({ status: 'idle', message: '', pin: '' });
 
   // Authenticate user on mount
   useEffect(() => {
@@ -126,18 +135,72 @@ export default function AccountDashboardPage() {
     });
   };
 
+  const handleAddressPinChange = async (rawVal) => {
+    const pin = String(rawVal || '').replace(/\D/g, '').slice(0, 6);
+    setAddressForm((prev) => ({ ...prev, postalCode: pin }));
+    setAddressErrors((prev) => ({ ...prev, postalCode: '' }));
+
+    if (pin.length < 6) {
+      setPinLookup({ status: 'idle', message: '', pin });
+      return;
+    }
+
+    const prefixCheck = validateIndianPincode(pin);
+    if (!prefixCheck.valid) {
+      setPinLookup({ status: 'invalid', message: prefixCheck.error, pin });
+      setAddressErrors((prev) => ({ ...prev, postalCode: prefixCheck.error }));
+      return;
+    }
+
+    setPinLookup({ status: 'checking', message: 'Verifying PIN code...', pin });
+    const live = await verifyIndianPincodeLive(pin);
+    if (!live.valid) {
+      setPinLookup({ status: 'invalid', message: live.error, pin });
+      setAddressErrors((prev) => ({ ...prev, postalCode: live.error }));
+      return;
+    }
+
+    setPinLookup({
+      status: live.status,
+      pin,
+      message: live.area
+        ? `Verified: ${live.area}, ${live.city}, ${live.state}`
+        : `Valid region: ${live.city || live.suggestedCity}, ${live.state || live.suggestedState}`,
+    });
+    setAddressForm((prev) => ({
+      ...prev,
+      city: live.city || live.suggestedCity || prev.city,
+      state: live.state || live.suggestedState || prev.state,
+    }));
+    setAddressErrors((prev) => ({ ...prev, postalCode: '', city: '', state: '' }));
+  };
+
   const handleAddressSave = async (e) => {
     e.preventDefault();
+    const check = validateShippingAddress(addressForm, { livePinStatus: pinLookup });
+    if (!check.valid) {
+      setAddressErrors(check.errors);
+      const firstErr = Object.values(check.errors)[0];
+      showToast(firstErr || 'Please correct highlighted address fields.', 'error');
+      return;
+    }
+    setAddressErrors({});
     setIsSavingAddress(true);
     try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
       const res = await fetch('/api/account/address', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(addressForm),
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(check.cleaned),
       });
       const data = await res.json();
       if (res.ok && data.success) {
         setUser((prev) => ({ ...prev, shippingAddress: data.shippingAddress }));
+        setAddressForm(data.shippingAddress);
         setIsEditingAddress(false);
         showToast('Your sacred delivery address has been saved.', 'success');
       } else {
@@ -385,56 +448,78 @@ export default function AccountDashboardPage() {
               <form onSubmit={handleAddressSave} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
-                    Full Recipient Name
+                    Full Recipient Name *
                   </label>
                   <input
                     type="text"
                     required
                     value={addressForm.fullName || ''}
-                    onChange={(e) => setAddressForm({ ...addressForm, fullName: e.target.value })}
-                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #D6CEBE', fontSize: '0.85rem' }}
+                    onChange={(e) => {
+                      setAddressForm({ ...addressForm, fullName: e.target.value });
+                      setAddressErrors((prev) => ({ ...prev, fullName: '' }));
+                    }}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: addressErrors.fullName ? '1.5px solid #DC2626' : '1px solid #D6CEBE', fontSize: '0.85rem' }}
                   />
+                  {addressErrors.fullName && <p style={{ margin: '4px 0 0', fontSize: '0.73rem', color: '#DC2626' }}>{addressErrors.fullName}</p>}
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
-                      Contact Phone
+                      Contact Phone (10-digit) *
                     </label>
                     <input
                       type="tel"
                       required
+                      maxLength={10}
                       value={addressForm.phone || ''}
-                      onChange={(e) => setAddressForm({ ...addressForm, phone: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #D6CEBE', fontSize: '0.85rem' }}
+                      onChange={(e) => {
+                        const digits = normalizeIndianPhone(e.target.value);
+                        setAddressForm({ ...addressForm, phone: digits });
+                        setAddressErrors((prev) => ({ ...prev, phone: '' }));
+                      }}
+                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: addressErrors.phone ? '1.5px solid #DC2626' : '1px solid #D6CEBE', fontSize: '0.85rem' }}
                     />
+                    {addressErrors.phone && <p style={{ margin: '4px 0 0', fontSize: '0.73rem', color: '#DC2626' }}>{addressErrors.phone}</p>}
                   </div>
                   <div>
                     <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
-                      PIN Code
+                      PIN Code (6-digit) *
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
                       required
                       maxLength={6}
                       value={addressForm.postalCode || ''}
-                      onChange={(e) => setAddressForm({ ...addressForm, postalCode: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #D6CEBE', fontSize: '0.85rem' }}
+                      onChange={(e) => handleAddressPinChange(e.target.value)}
+                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: addressErrors.postalCode ? '1.5px solid #DC2626' : '1px solid #D6CEBE', fontSize: '0.85rem' }}
                     />
+                    {addressErrors.postalCode ? (
+                      <p style={{ margin: '4px 0 0', fontSize: '0.73rem', color: '#DC2626' }}>{addressErrors.postalCode}</p>
+                    ) : pinLookup.message ? (
+                      <p style={{ margin: '4px 0 0', fontSize: '0.73rem', color: pinLookup.status === 'checking' ? '#92400E' : '#166534' }}>
+                        {pinLookup.status === 'verified' ? '✓ ' : ''}{pinLookup.message}
+                      </p>
+                    ) : null}
                   </div>
                 </div>
 
                 <div>
                   <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
-                    House / Building / Apartment
+                    House / Building / Apartment *
                   </label>
                   <input
                     type="text"
                     required
                     value={addressForm.streetLine1 || ''}
-                    onChange={(e) => setAddressForm({ ...addressForm, streetLine1: e.target.value })}
-                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #D6CEBE', fontSize: '0.85rem' }}
+                    onChange={(e) => {
+                      setAddressForm({ ...addressForm, streetLine1: e.target.value });
+                      setAddressErrors((prev) => ({ ...prev, streetLine1: '' }));
+                    }}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: addressErrors.streetLine1 ? '1.5px solid #DC2626' : '1px solid #D6CEBE', fontSize: '0.85rem' }}
                   />
+                  {addressErrors.streetLine1 && <p style={{ margin: '4px 0 0', fontSize: '0.73rem', color: '#DC2626' }}>{addressErrors.streetLine1}</p>}
                 </div>
 
                 <div>
@@ -452,27 +537,44 @@ export default function AccountDashboardPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
-                      City
+                      City *
                     </label>
                     <input
                       type="text"
                       required
                       value={addressForm.city || ''}
-                      onChange={(e) => setAddressForm({ ...addressForm, city: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #D6CEBE', fontSize: '0.85rem' }}
+                      onChange={(e) => {
+                        setAddressForm({ ...addressForm, city: e.target.value });
+                        setAddressErrors((prev) => ({ ...prev, city: '' }));
+                      }}
+                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: addressErrors.city ? '1.5px solid #DC2626' : '1px solid #D6CEBE', fontSize: '0.85rem' }}
                     />
+                    {addressErrors.city && <p style={{ margin: '4px 0 0', fontSize: '0.73rem', color: '#DC2626' }}>{addressErrors.city}</p>}
                   </div>
                   <div>
                     <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#44403C', marginBottom: '4px' }}>
-                      State
+                      State *
                     </label>
-                    <input
-                      type="text"
+                    <select
                       required
                       value={addressForm.state || 'Uttar Pradesh'}
-                      onChange={(e) => setAddressForm({ ...addressForm, state: e.target.value })}
-                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #D6CEBE', fontSize: '0.85rem' }}
-                    />
+                      onChange={(e) => {
+                        const nextState = e.target.value;
+                        setAddressForm({ ...addressForm, state: nextState });
+                        if (addressForm.postalCode?.length === 6) {
+                          const pinRes = validateIndianPincode(addressForm.postalCode, nextState);
+                          setAddressErrors((prev) => ({ ...prev, state: '', postalCode: pinRes.valid ? '' : pinRes.error }));
+                        } else {
+                          setAddressErrors((prev) => ({ ...prev, state: '' }));
+                        }
+                      }}
+                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: addressErrors.state ? '1.5px solid #DC2626' : '1px solid #D6CEBE', fontSize: '0.85rem', backgroundColor: '#FFF' }}
+                    >
+                      {INDIAN_STATES.map((st) => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                    {addressErrors.state && <p style={{ margin: '4px 0 0', fontSize: '0.73rem', color: '#DC2626' }}>{addressErrors.state}</p>}
                   </div>
                 </div>
 

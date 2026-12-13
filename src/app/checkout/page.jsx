@@ -7,15 +7,15 @@ import { useAuth } from '@/context/AuthContext';
 import { formatPrice } from '@/lib/utils';
 import { db } from '@/lib/db';
 import { ShieldCheck, Lock, CheckCircle2, ArrowRight } from 'lucide-react';
-
-const INDIAN_STATES = [
-  'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
-  'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka',
-  'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram',
-  'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu',
-  'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
-  'Delhi NCR', 'Chandigarh', 'Jammu & Kashmir', 'Ladakh'
-];
+import {
+  INDIAN_STATES,
+  validatePerfectEmail,
+  validateIndianPhone,
+  normalizeIndianPhone,
+  validateIndianPincode,
+  verifyIndianPincodeLive,
+  validateShippingAddress,
+} from '@/lib/validation';
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
@@ -27,6 +27,9 @@ export default function CheckoutPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [emailSuggestion, setEmailSuggestion] = useState('');
+  const [pinLookup, setPinLookup] = useState({ status: 'idle', message: '', pin: '' });
 
   // Form Fields
   const [formData, setFormData] = useState({
@@ -58,7 +61,7 @@ export default function CheckoutPage() {
             setFormData((prev) => ({
               ...prev,
               email: data.user.email || prev.email,
-              phone: data.user.phone || addr.phone || prev.phone,
+              phone: normalizeIndianPhone(data.user.phone || addr.phone || prev.phone),
               fullName: addr.fullName || `${data.user.firstName || ''} ${data.user.lastName || ''}`.trim() || prev.fullName,
               streetLine1: addr.streetLine1 || prev.streetLine1,
               streetLine2: addr.streetLine2 || prev.streetLine2,
@@ -81,22 +84,81 @@ export default function CheckoutPage() {
     checkAuth();
   }, [authUser, openAuthModal]);
 
-  const handleInputChange = (e) => {
+  const handleInputChange = async (e) => {
     const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
 
-    // PIN auto-lookup helper for popular Indian cities
-    if (name === 'postalCode' && value.length === 6) {
-      const pinPrefix = value.substring(0, 2);
-      if (['11'].includes(pinPrefix)) setFormData((prev) => ({ ...prev, city: 'New Delhi', state: 'Delhi NCR' }));
-      else if (['20'].includes(pinPrefix)) setFormData((prev) => ({ ...prev, city: 'Ghaziabad', state: 'Uttar Pradesh' }));
-      else if (['40'].includes(pinPrefix)) setFormData((prev) => ({ ...prev, city: 'Mumbai', state: 'Maharashtra' }));
-      else if (['56'].includes(pinPrefix)) setFormData((prev) => ({ ...prev, city: 'Bengaluru', state: 'Karnataka' }));
-      else if (['50'].includes(pinPrefix)) setFormData((prev) => ({ ...prev, city: 'Hyderabad', state: 'Telangana' }));
-      else if (['60'].includes(pinPrefix)) setFormData((prev) => ({ ...prev, city: 'Chennai', state: 'Tamil Nadu' }));
-      else if (['70'].includes(pinPrefix)) setFormData((prev) => ({ ...prev, city: 'Kolkata', state: 'West Bengal' }));
-      else if (['30'].includes(pinPrefix)) setFormData((prev) => ({ ...prev, city: 'Jaipur', state: 'Rajasthan' }));
+    if (name === 'phone') {
+      const digits = normalizeIndianPhone(value);
+      setFormData((prev) => ({ ...prev, phone: digits }));
+      setFieldErrors((prev) => ({ ...prev, phone: '' }));
+      return;
     }
+
+    if (name === 'email') {
+      setFormData((prev) => ({ ...prev, email: value }));
+      setFieldErrors((prev) => ({ ...prev, email: '' }));
+      setEmailSuggestion('');
+      return;
+    }
+
+    if (name === 'postalCode') {
+      const pin = String(value || '').replace(/\D/g, '').slice(0, 6);
+      setFormData((prev) => ({ ...prev, postalCode: pin }));
+      setFieldErrors((prev) => ({ ...prev, postalCode: '' }));
+
+      if (pin.length < 6) {
+        setPinLookup({ status: 'idle', message: '', pin });
+        return;
+      }
+
+      const prefixCheck = validateIndianPincode(pin);
+      if (!prefixCheck.valid) {
+        setPinLookup({ status: 'invalid', message: prefixCheck.error, pin });
+        setFieldErrors((prev) => ({ ...prev, postalCode: prefixCheck.error }));
+        return;
+      }
+
+      setPinLookup({ status: 'checking', message: 'Verifying Indian PIN code...', pin });
+      const live = await verifyIndianPincodeLive(pin);
+      if (!live.valid) {
+        setPinLookup({ status: 'invalid', message: live.error, pin });
+        setFieldErrors((prev) => ({ ...prev, postalCode: live.error }));
+        return;
+      }
+
+      setPinLookup({
+        status: live.status,
+        pin,
+        message: live.area
+          ? `Verified PIN: ${live.area}, ${live.city}, ${live.state}`
+          : `Region detected: ${live.city || live.suggestedCity}, ${live.state || live.suggestedState}`,
+      });
+      setFormData((prev) => ({
+        ...prev,
+        city: live.city || live.suggestedCity || prev.city,
+        state: live.state || live.suggestedState || prev.state,
+      }));
+      setFieldErrors((prev) => ({ ...prev, postalCode: '', city: '', state: '' }));
+      return;
+    }
+
+    if (name === 'state') {
+      setFormData((prev) => ({ ...prev, state: value }));
+      if (formData.postalCode?.length === 6) {
+        const pinCheck = validateIndianPincode(formData.postalCode, value);
+        setFieldErrors((prev) => ({
+          ...prev,
+          state: '',
+          postalCode: pinCheck.valid ? '' : pinCheck.error,
+        }));
+      } else {
+        setFieldErrors((prev) => ({ ...prev, state: '' }));
+      }
+      return;
+    }
+
+    setFormData((prev) => ({ ...prev, [name]: value }));
+    setFieldErrors((prev) => ({ ...prev, [name]: '' }));
   };
 
   const ensureAuthenticated = () => {
@@ -112,22 +174,52 @@ export default function CheckoutPage() {
     if (!ensureAuthenticated()) return;
 
     if (step === 1) {
-      if (!formData.email || !formData.phone) {
-        showToast('Please enter your contact email and phone number', 'error');
+      const nextErrs = {};
+      const emailCheck = validatePerfectEmail(formData.email, { required: true });
+      if (!emailCheck.valid) {
+        nextErrs.email = emailCheck.error;
+        if (emailCheck.suggestion) setEmailSuggestion(emailCheck.suggestion);
+      }
+      const phoneCheck = validateIndianPhone(formData.phone, { required: true });
+      if (!phoneCheck.valid) {
+        nextErrs.phone = phoneCheck.error;
+      }
+      if (Object.keys(nextErrs).length > 0) {
+        setFieldErrors((prev) => ({ ...prev, ...nextErrs }));
+        showToast(nextErrs.email || nextErrs.phone, 'error');
         return;
       }
+      setFormData((prev) => ({ ...prev, email: emailCheck.value, phone: phoneCheck.digits }));
+      setFieldErrors((prev) => ({ ...prev, email: '', phone: '' }));
       setStep(2);
     } else if (step === 2) {
-      if (!formData.fullName || !formData.streetLine1 || !formData.city || !formData.postalCode) {
-        showToast('Please fill in complete shipping address details', 'error');
+      const addrCheck = validateShippingAddress(formData, { livePinStatus: pinLookup });
+      if (!addrCheck.valid) {
+        setFieldErrors((prev) => ({ ...prev, ...addrCheck.errors }));
+        const firstErr = Object.values(addrCheck.errors)[0];
+        showToast(firstErr || 'Please fix highlighted shipping address fields.', 'error');
         return;
       }
+      setFormData((prev) => ({ ...prev, ...addrCheck.cleaned }));
+      setFieldErrors({});
       setStep(3);
     }
   };
 
   const handleCompleteOrder = async () => {
     if (!ensureAuthenticated()) return;
+
+    const emailCheck = validatePerfectEmail(formData.email, { required: true });
+    const addrCheck = validateShippingAddress(formData, { livePinStatus: pinLookup });
+    if (!emailCheck.valid || !addrCheck.valid) {
+      setFieldErrors({
+        ...(emailCheck.valid ? {} : { email: emailCheck.error }),
+        ...addrCheck.errors,
+      });
+      showToast(emailCheck.error || Object.values(addrCheck.errors)[0] || 'Please verify contact & shipping address.', 'error');
+      setStep(emailCheck.valid ? 2 : 1);
+      return;
+    }
 
     const hasPaidItem = (cart?.items || []).some(
       (i) => !i.isGiftItem && Number(i.variant?.price ?? i.price ?? 0) > 0
@@ -140,27 +232,28 @@ export default function CheckoutPage() {
     setIsSubmitting(true);
     try {
       const guestToken = typeof window !== 'undefined' ? localStorage.getItem('vp_guest_token') : '';
+      const authToken = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : '';
       const idempotencyKey = 'vp_ord_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
 
       let orderNumber = null;
+      let isNetworkFailure = false;
       try {
         const res = await fetch('/api/checkout', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
           body: JSON.stringify({
             userId: currentUser?.id,
             guestToken,
             cartId: cart?.id,
-            email: formData.email,
-            phone: formData.phone,
+            email: emailCheck.value,
+            phone: addrCheck.cleaned.phone,
+            paymentMethod: formData.paymentMethod,
             shippingAddress: {
-              fullName: formData.fullName,
-              phone: formData.phone,
-              streetLine1: formData.streetLine1,
-              streetLine2: formData.streetLine2,
-              city: formData.city,
-              state: formData.state,
-              postalCode: formData.postalCode,
+              ...addrCheck.cleaned,
               country: 'IN',
             },
             idempotencyKey,
@@ -175,14 +268,19 @@ export default function CheckoutPage() {
         } else {
           const errData = await res.json().catch(() => ({}));
           if (res.status >= 400 && res.status < 500) {
-            throw new Error(errData.detail || 'Order cannot be placed with current cart items.');
+            throw new Error(errData.detail || 'Order cannot be placed. Please verify your details.');
           }
+          isNetworkFailure = true;
         }
       } catch (netErr) {
+        if (netErr && netErr.name !== 'TypeError') {
+          throw netErr;
+        }
+        isNetworkFailure = true;
         console.warn('API checkout request failed, falling back to local engine:', netErr);
       }
 
-      if (!orderNumber) {
+      if (!orderNumber && isNetworkFailure) {
         try {
           const localOrder = db.createOrder({
             cartId: cart?.id,
@@ -385,11 +483,29 @@ export default function CheckoutPage() {
                       type="email"
                       required
                       name="email"
-                      placeholder="e.g. rohan.sharma@example.com"
+                      placeholder="e.g. rohan.sharma@gmail.com"
                       value={formData.email}
                       onChange={handleInputChange}
-                      style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #D4C9B8', fontSize: '0.95rem' }}
+                      style={{ width: '100%', padding: '12px', borderRadius: '6px', border: fieldErrors.email ? '1.5px solid #DC2626' : '1px solid #D4C9B8', fontSize: '0.95rem' }}
                     />
+                    {fieldErrors.email && (
+                      <div style={{ marginTop: '6px', fontSize: '0.78rem', color: '#DC2626', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span>{fieldErrors.email}</span>
+                        {emailSuggestion && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormData((prev) => ({ ...prev, email: emailSuggestion }));
+                              setFieldErrors((prev) => ({ ...prev, email: '' }));
+                              setEmailSuggestion('');
+                            }}
+                            style={{ color: '#C8822A', fontWeight: 700, textDecoration: 'underline', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
+                          >
+                            Use {emailSuggestion}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -402,15 +518,19 @@ export default function CheckoutPage() {
                       </span>
                       <input
                         type="tel"
+                        inputMode="numeric"
                         required
                         maxLength={10}
                         name="phone"
                         placeholder="10-digit mobile number"
                         value={formData.phone}
                         onChange={handleInputChange}
-                        style={{ flex: 1, padding: '12px', borderRadius: '6px', border: '1px solid #D4C9B8', fontSize: '0.95rem' }}
+                        style={{ flex: 1, padding: '12px', borderRadius: '6px', border: fieldErrors.phone ? '1.5px solid #DC2626' : '1px solid #D4C9B8', fontSize: '0.95rem' }}
                       />
                     </div>
+                    {fieldErrors.phone && (
+                      <p style={{ margin: '6px 0 0', fontSize: '0.78rem', color: '#DC2626' }}>{fieldErrors.phone}</p>
+                    )}
                   </div>
                 </div>
 
@@ -442,8 +562,9 @@ export default function CheckoutPage() {
                       placeholder="e.g. Acharya Ramanand"
                       value={formData.fullName}
                       onChange={handleInputChange}
-                      style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #D4C9B8', fontSize: '0.95rem' }}
+                      style={{ width: '100%', padding: '12px', borderRadius: '6px', border: fieldErrors.fullName ? '1.5px solid #DC2626' : '1px solid #D4C9B8', fontSize: '0.95rem' }}
                     />
+                    {fieldErrors.fullName && <p style={{ margin: '5px 0 0', fontSize: '0.78rem', color: '#DC2626' }}>{fieldErrors.fullName}</p>}
                   </div>
 
                   <div>
@@ -452,14 +573,22 @@ export default function CheckoutPage() {
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
                       required
                       maxLength={6}
                       name="postalCode"
-                      placeholder="e.g. 110001 (auto detects city & state)"
+                      placeholder="e.g. 110001 (verifies & detects city & state)"
                       value={formData.postalCode}
                       onChange={handleInputChange}
-                      style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #D4C9B8', fontSize: '0.95rem' }}
+                      style={{ width: '100%', padding: '12px', borderRadius: '6px', border: fieldErrors.postalCode ? '1.5px solid #DC2626' : '1px solid #D4C9B8', fontSize: '0.95rem' }}
                     />
+                    {fieldErrors.postalCode ? (
+                      <p style={{ margin: '5px 0 0', fontSize: '0.78rem', color: '#DC2626' }}>{fieldErrors.postalCode}</p>
+                    ) : pinLookup.message ? (
+                      <p style={{ margin: '5px 0 0', fontSize: '0.78rem', color: pinLookup.status === 'checking' ? '#92400E' : '#166534', fontWeight: 600 }}>
+                        {pinLookup.status === 'verified' ? '✓ ' : ''}{pinLookup.message}
+                      </p>
+                    ) : null}
                   </div>
 
                   <div>
@@ -473,8 +602,9 @@ export default function CheckoutPage() {
                       placeholder="e.g. Flat 402, Shanti Kunj Apartments"
                       value={formData.streetLine1}
                       onChange={handleInputChange}
-                      style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #D4C9B8', fontSize: '0.95rem' }}
+                      style={{ width: '100%', padding: '12px', borderRadius: '6px', border: fieldErrors.streetLine1 ? '1.5px solid #DC2626' : '1px solid #D4C9B8', fontSize: '0.95rem' }}
                     />
+                    {fieldErrors.streetLine1 && <p style={{ margin: '5px 0 0', fontSize: '0.78rem', color: '#DC2626' }}>{fieldErrors.streetLine1}</p>}
                   </div>
 
                   <div>
@@ -503,8 +633,9 @@ export default function CheckoutPage() {
                         placeholder="City"
                         value={formData.city}
                         onChange={handleInputChange}
-                        style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #D4C9B8', fontSize: '0.95rem' }}
+                        style={{ width: '100%', padding: '12px', borderRadius: '6px', border: fieldErrors.city ? '1.5px solid #DC2626' : '1px solid #D4C9B8', fontSize: '0.95rem' }}
                       />
+                      {fieldErrors.city && <p style={{ margin: '5px 0 0', fontSize: '0.78rem', color: '#DC2626' }}>{fieldErrors.city}</p>}
                     </div>
 
                     <div>
@@ -515,7 +646,7 @@ export default function CheckoutPage() {
                         name="state"
                         value={formData.state}
                         onChange={handleInputChange}
-                        style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #D4C9B8', fontSize: '0.95rem', backgroundColor: '#FFF' }}
+                        style={{ width: '100%', padding: '12px', borderRadius: '6px', border: fieldErrors.state ? '1.5px solid #DC2626' : '1px solid #D4C9B8', fontSize: '0.95rem', backgroundColor: '#FFF' }}
                       >
                         {INDIAN_STATES.map((s) => (
                           <option key={s} value={s}>{s}</option>

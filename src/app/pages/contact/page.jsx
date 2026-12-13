@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import Link from '@/components/common/Link';
 import { Mail, Phone, MapPin, Clock, MessageSquare, Send } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
+import { validatePerfectEmail, validateIndianPhone } from '@/lib/validation';
 
 export default function ContactPage() {
   const { showToast } = useToast();
@@ -10,23 +11,38 @@ export default function ContactPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const emailCheck = validatePerfectEmail(form.email, { required: true });
+    if (!emailCheck.valid) {
+      showToast(emailCheck.error, 'error');
+      return;
+    }
+    const phoneCheck = validateIndianPhone(form.phone, { required: false });
+    if (form.phone.trim() && !phoneCheck.valid) {
+      showToast(phoneCheck.error, 'error');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/inquiries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'CONTACT', ...form }),
+        body: JSON.stringify({
+          type: 'CONTACT',
+          ...form,
+          email: emailCheck.value,
+          phone: phoneCheck.digits || form.phone.trim(),
+        }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         showToast('Your message has been received with thanks! Our team will reply within 48 hours.', 'success');
         setForm({ name: '', email: '', phone: '', subject: '', message: '' });
       } else {
-        showToast(data.error?.message || 'Submission failed', 'error');
+        showToast(data.detail || data.error?.message || 'Submission failed', 'error');
       }
     } catch {
-      showToast('Your message has been received! We will reply shortly.', 'success');
-      setForm({ name: '', email: '', phone: '', subject: '', message: '' });
+      showToast('Unable to send message right now. Please try again shortly.', 'error');
     } finally {
       setIsSubmitting(false);
     }

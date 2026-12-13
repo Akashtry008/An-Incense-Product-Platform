@@ -52,7 +52,39 @@ from email_service import (
     weekly_digest_scheduler_loop,
 )
 
-JWT_SECRET = os.getenv("JWT_SECRET", "vedapavitra-sacred-dev-jwt-secret-key-108")
+def _is_production_env() -> bool:
+    return (
+        os.getenv("NODE_ENV", "").lower() == "production"
+        or os.getenv("ENVIRONMENT", "").lower() == "production"
+        or os.getenv("ENV", "").lower() == "production"
+        or bool(os.getenv("RENDER"))
+        or bool(os.getenv("RAILWAY_ENVIRONMENT"))
+        or bool(os.getenv("VERCEL"))
+        or bool(os.getenv("FLY_APP_NAME"))
+    )
+
+
+_DEV_JWT_FALLBACK = "vedapavitra-sacred-dev-jwt-secret-key-108"
+_ENV_JWT_SECRET = (os.getenv("JWT_SECRET") or os.getenv("AUTH_SECRET") or "").strip()
+if _is_production_env() and (not _ENV_JWT_SECRET or _ENV_JWT_SECRET == _DEV_JWT_FALLBACK):
+    raise RuntimeError(
+        "Security configuration error: JWT_SECRET (or AUTH_SECRET) must be set to a strong non-default secret in production."
+    )
+JWT_SECRET = _ENV_JWT_SECRET or _DEV_JWT_FALLBACK
+
+_AUTH_RATE_BUCKETS: Dict[str, List[float]] = {}
+
+
+def _enforce_rate_limit(bucket_key: str, max_requests: int = 12, window_seconds: int = 300) -> None:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    hits = [ts for ts in _AUTH_RATE_BUCKETS.get(bucket_key, []) if (now_ts - ts) < window_seconds]
+    if len(hits) >= max_requests:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many attempts. Please wait a few minutes and try again.",
+        )
+    hits.append(now_ts)
+    _AUTH_RATE_BUCKETS[bucket_key] = hits
 
 app = FastAPI(
     title="VedaPavitra Spiritual Commerce API",
@@ -112,11 +144,14 @@ async def add_security_headers(request: Request, call_next):
 from bson import ObjectId
 
 
+_SENSITIVE_USER_KEYS = {"password", "passwordHash"}
+
+
 def clean_mongo_value(val: Any) -> Any:
     if isinstance(val, ObjectId):
         return str(val)
     elif isinstance(val, dict):
-        return {k: clean_mongo_value(v) for k, v in val.items()}
+        return {k: clean_mongo_value(v) for k, v in val.items() if k not in _SENSITIVE_USER_KEYS}
     elif isinstance(val, list):
         return [clean_mongo_value(v) for v in val]
     return val
@@ -205,6 +240,30 @@ def clear_session_cookie(response: Response, request: Request) -> None:
     )
 
 
+async def _verify_live_admin_payload(payload: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not payload or payload.get("role") not in ("ADMIN", "SUPER_ADMIN"):
+        return None
+    uid = payload.get("id")
+    uemail = (payload.get("email") or "").strip().lower()
+    user_doc = None
+    if uid:
+        user_doc = await users_col.find_one({"id": uid})
+    if not user_doc and uemail:
+        user_doc = await users_col.find_one({"email": uemail})
+    if not user_doc:
+        return None
+    if user_doc.get("status") in ("SUSPENDED", "BLOCKED"):
+        return None
+    if user_doc.get("role") not in ("ADMIN", "SUPER_ADMIN"):
+        return None
+    return {
+        "id": user_doc.get("id"),
+        "email": user_doc.get("email"),
+        "role": user_doc.get("role"),
+        "name": f"{user_doc.get('firstName', '')} {user_doc.get('lastName', '')}".strip(),
+    }
+
+
 async def require_admin_user(request: Request) -> Dict[str, Any]:
     """Ensures caller has valid administrative JWT token or admin API credentials."""
     # 1. Check API Key header
@@ -218,51 +277,27 @@ async def require_admin_user(request: Request) -> Dict[str, Any]:
     bearer_token = None
     if auth_header and auth_header.startswith("Bearer "):
         bearer_token = auth_header[7:].strip()
-    
+
     if bearer_token:
-        payload = get_authenticated_user_from_token(bearer_token)
-        if payload and payload.get("role") in ("ADMIN", "SUPER_ADMIN"):
+        payload = await _verify_live_admin_payload(get_authenticated_user_from_token(bearer_token))
+        if payload:
             return payload
 
     # 3. Check X-Admin-Token header
     x_admin_token = request.headers.get("X-Admin-Token")
     if x_admin_token:
-        payload = get_authenticated_user_from_token(x_admin_token)
-        if payload and payload.get("role") in ("ADMIN", "SUPER_ADMIN"):
+        payload = await _verify_live_admin_payload(get_authenticated_user_from_token(x_admin_token))
+        if payload:
             return payload
 
     # 4. Check session cookie
     cookie_token = request.cookies.get("vedapavitra_session")
     if cookie_token:
-        payload = get_authenticated_user_from_token(cookie_token)
-        if payload and payload.get("role") in ("ADMIN", "SUPER_ADMIN"):
+        payload = await _verify_live_admin_payload(get_authenticated_user_from_token(cookie_token))
+        if payload:
             return payload
 
-    # 5. Direct loopback development fallback (only when non-production AND direct 127.0.0.1/::1 socket without proxy headers)
-    is_prod = (
-        os.getenv("NODE_ENV", "").lower() == "production"
-        or os.getenv("ENVIRONMENT", "").lower() == "production"
-        or os.getenv("ENV", "").lower() == "production"
-        or bool(os.getenv("RENDER"))
-        or bool(os.getenv("RAILWAY_ENVIRONMENT"))
-        or bool(os.getenv("VERCEL"))
-        or bool(os.getenv("FLY_APP_NAME"))
-    )
-    client_host = request.client.host if request.client else ""
-    has_proxy_headers = bool(
-        request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
-    )
-    is_direct_loopback = client_host in ("127.0.0.1", "::1") and not has_proxy_headers
-
-    if not is_prod and is_direct_loopback:
-        return {
-            "id": "user-admin",
-            "role": "SUPER_ADMIN",
-            "email": "admin@vedapavitra.com",
-            "name": "Vedic Administrator",
-        }
-
-    # 6. If bearer or cookie had a valid token but role was customer, raise 403
+    # 5. If any token was supplied but belongs to a non-admin / demoted / suspended user, raise 403
     eval_token = bearer_token or cookie_token or x_admin_token
     if eval_token:
         eval_payload = get_authenticated_user_from_token(eval_token)
@@ -324,6 +359,7 @@ DEFAULT_SECTIONS = [
         "key": "interactive_3d_diya",
         "title": "Interactive 3D Akhand Diya & Living Jyot",
         "subtitle": "WebGL 3D brass diya with temple bell ringing audio",
+        "subtitle": "WebGL 3D brass diya with interactive flame showcase",
         "category": "Interactive 3D",
         "isEnabled": True,
         "isDeleted": False,
@@ -432,12 +468,13 @@ DEFAULT_SECTIONS = [
 ]
 
 
+_ADMIN_SEED_PWD = (os.getenv("ADMIN_DEFAULT_PASSWORD") or "admin123").strip()
+
 DEFAULT_USERS = [
     {
         "id": "user-admin",
         "email": "admin@vedapavitra.com",
-        "password": "admin123",
-        "passwordHash": bcrypt.hashpw("admin123".encode("utf-8"), bcrypt.gensalt(10)).decode("utf-8"),
+        "passwordHash": bcrypt.hashpw(_ADMIN_SEED_PWD.encode("utf-8"), bcrypt.gensalt(10)).decode("utf-8"),
         "firstName": "Vedic",
         "lastName": "Admin",
         "phone": "+919876543210",
@@ -461,7 +498,6 @@ DEFAULT_USERS = [
     {
         "id": "user-demo-customer",
         "email": "customer@vedapavitra.com",
-        "password": "customer123",
         "passwordHash": bcrypt.hashpw("customer123".encode("utf-8"), bcrypt.gensalt(10)).decode("utf-8"),
         "firstName": "Rohan",
         "lastName": "Verma",
@@ -738,6 +774,279 @@ async def record_welcome_email(email: str, first_name: str):
     return email_entry
 
 
+_BLOCKED_EMAIL_DOMAINS = {
+    "example.com", "example.org", "example.net", "test.com", "testing.com",
+    "fake.com", "invalid.com", "localhost.com", "mailinator.com", "tempmail.com",
+    "temp-mail.org", "yopmail.com", "10minutemail.com", "guerrillamail.com",
+    "sharklasers.com", "trashmail.com", "throwawaymail.com",
+}
+
+_INDIAN_STATES_CANONICAL = {
+    "andhra pradesh": "Andhra Pradesh",
+    "arunachal pradesh": "Arunachal Pradesh",
+    "assam": "Assam",
+    "bihar": "Bihar",
+    "chhattisgarh": "Chhattisgarh",
+    "goa": "Goa",
+    "gujarat": "Gujarat",
+    "haryana": "Haryana",
+    "himachal pradesh": "Himachal Pradesh",
+    "jharkhand": "Jharkhand",
+    "karnataka": "Karnataka",
+    "kerala": "Kerala",
+    "madhya pradesh": "Madhya Pradesh",
+    "maharashtra": "Maharashtra",
+    "manipur": "Manipur",
+    "meghalaya": "Meghalaya",
+    "mizoram": "Mizoram",
+    "nagaland": "Nagaland",
+    "odisha": "Odisha",
+    "orissa": "Odisha",
+    "punjab": "Punjab",
+    "rajasthan": "Rajasthan",
+    "sikkim": "Sikkim",
+    "tamil nadu": "Tamil Nadu",
+    "telangana": "Telangana",
+    "tripura": "Tripura",
+    "uttar pradesh": "Uttar Pradesh",
+    "uttarakhand": "Uttarakhand",
+    "uttaranchal": "Uttarakhand",
+    "west bengal": "West Bengal",
+    "delhi ncr": "Delhi NCR",
+    "delhi": "Delhi NCR",
+    "new delhi": "Delhi NCR",
+    "nct of delhi": "Delhi NCR",
+    "chandigarh": "Chandigarh",
+    "jammu & kashmir": "Jammu & Kashmir",
+    "jammu and kashmir": "Jammu & Kashmir",
+    "ladakh": "Ladakh",
+    "puducherry": "Puducherry",
+    "pondicherry": "Puducherry",
+    "andaman & nicobar islands": "Andaman & Nicobar Islands",
+    "dadra & nagar haveli and daman & diu": "Dadra & Nagar Haveli and Daman & Diu",
+    "lakshadweep": "Lakshadweep",
+}
+
+_PIN2_ALLOWED_STATES = {
+    11: ["Delhi NCR"],
+    12: ["Haryana", "Delhi NCR"],
+    13: ["Haryana", "Chandigarh"],
+    14: ["Punjab", "Chandigarh"],
+    15: ["Punjab"],
+    16: ["Punjab", "Chandigarh", "Himachal Pradesh"],
+    17: ["Himachal Pradesh"],
+    18: ["Jammu & Kashmir"],
+    19: ["Jammu & Kashmir", "Ladakh"],
+    20: ["Uttar Pradesh", "Delhi NCR"],
+    21: ["Uttar Pradesh"],
+    22: ["Uttar Pradesh"],
+    23: ["Uttar Pradesh"],
+    24: ["Uttar Pradesh", "Uttarakhand"],
+    25: ["Uttar Pradesh", "Uttarakhand"],
+    26: ["Uttar Pradesh", "Uttarakhand"],
+    27: ["Uttar Pradesh"],
+    28: ["Uttar Pradesh"],
+    30: ["Rajasthan"],
+    31: ["Rajasthan"],
+    32: ["Rajasthan"],
+    33: ["Rajasthan"],
+    34: ["Rajasthan"],
+    36: ["Gujarat"],
+    37: ["Gujarat"],
+    38: ["Gujarat"],
+    39: ["Gujarat", "Dadra & Nagar Haveli and Daman & Diu"],
+    40: ["Maharashtra", "Goa"],
+    41: ["Maharashtra"],
+    42: ["Maharashtra"],
+    43: ["Maharashtra"],
+    44: ["Maharashtra"],
+    45: ["Madhya Pradesh"],
+    46: ["Madhya Pradesh"],
+    47: ["Madhya Pradesh"],
+    48: ["Madhya Pradesh"],
+    49: ["Chhattisgarh"],
+    50: ["Telangana"],
+    51: ["Andhra Pradesh"],
+    52: ["Andhra Pradesh"],
+    53: ["Andhra Pradesh"],
+    56: ["Karnataka"],
+    57: ["Karnataka"],
+    58: ["Karnataka"],
+    59: ["Karnataka"],
+    60: ["Tamil Nadu", "Puducherry"],
+    61: ["Tamil Nadu", "Puducherry"],
+    62: ["Tamil Nadu"],
+    63: ["Tamil Nadu"],
+    64: ["Tamil Nadu"],
+    67: ["Kerala", "Lakshadweep"],
+    68: ["Kerala", "Lakshadweep"],
+    69: ["Kerala"],
+    70: ["West Bengal"],
+    71: ["West Bengal"],
+    72: ["West Bengal"],
+    73: ["West Bengal", "Sikkim"],
+    74: ["West Bengal", "Andaman & Nicobar Islands"],
+    75: ["Odisha"],
+    76: ["Odisha"],
+    77: ["Odisha"],
+    78: ["Assam"],
+    79: ["Arunachal Pradesh", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Tripura"],
+    80: ["Bihar"],
+    81: ["Bihar", "Jharkhand"],
+    82: ["Bihar", "Jharkhand"],
+    83: ["Jharkhand"],
+    84: ["Bihar"],
+    85: ["Bihar"],
+}
+
+_PIN3_ALLOWED_STATES = {
+    160: ["Chandigarh", "Punjab"],
+    246: ["Uttarakhand"],
+    248: ["Uttarakhand"],
+    249: ["Uttarakhand", "Uttar Pradesh"],
+    263: ["Uttarakhand"],
+    403: ["Goa"],
+    605: ["Puducherry", "Tamil Nadu"],
+    682: ["Kerala", "Lakshadweep"],
+    737: ["Sikkim"],
+    744: ["Andaman & Nicobar Islands"],
+}
+
+_DUMMY_PINS = {
+    "123456", "654321", "100000", "200000", "111111", "222222", "333333",
+    "444444", "555555", "666666", "777777", "888888",
+}
+
+
+def _validate_perfect_email(raw_email: Any, required: bool = True) -> str:
+    email = str(raw_email or "").strip().lower()
+    if not email:
+        if required:
+            raise HTTPException(status_code=400, detail="A valid email address is required.")
+        return ""
+    if len(email) > 254 or any(c.isspace() for c in email) or email.count("@") != 1:
+        raise HTTPException(status_code=400, detail="Enter a complete, valid email address (e.g. name@domain.com).")
+    local, domain = email.split("@", 1)
+    if not re.match(r"^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$", local) or ".." in local:
+        raise HTTPException(status_code=400, detail="Email username format is invalid.")
+    if ".." in domain or "." not in domain or len(domain) < 3 or len(domain) > 253:
+        raise HTTPException(status_code=400, detail="Email domain format is invalid.")
+    labels = domain.split(".")
+    tld = labels[-1]
+    if not re.match(r"^[a-z]{2,24}$", tld):
+        raise HTTPException(status_code=400, detail="Email must end with a valid domain extension (e.g. .com, .in).")
+    for lbl in labels:
+        if not re.match(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", lbl):
+            raise HTTPException(status_code=400, detail="Email domain contains invalid characters.")
+    if domain in _BLOCKED_EMAIL_DOMAINS:
+        raise HTTPException(status_code=400, detail="Disposable or placeholder email domains are not allowed.")
+    return email
+
+
+def _validate_indian_phone(raw_phone: Any, required: bool = True) -> tuple[str, str]:
+    digits = re.sub(r"\D", "", str(raw_phone or ""))
+    if len(digits) > 10 and digits.startswith("91"):
+        digits = digits[-10:]
+    elif len(digits) > 10 and digits.startswith("0"):
+        digits = digits[-10:]
+    if not digits:
+        if required:
+            raise HTTPException(status_code=400, detail="A valid 10-digit mobile number is required.")
+        return "", ""
+    if not re.match(r"^[6-9]\d{9}$", digits) or len(set(digits)) == 1 or digits in ("1234567890", "0123456789"):
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter an authentic 10-digit Indian mobile number starting with 6, 7, 8, or 9.",
+        )
+    return f"+91 {digits}", digits
+
+
+def _normalize_indian_state(raw_state: Any) -> str:
+    key = str(raw_state or "").strip().lower()
+    if key in _INDIAN_STATES_CANONICAL:
+        return _INDIAN_STATES_CANONICAL[key]
+    for k, canonical in _INDIAN_STATES_CANONICAL.items():
+        if k in key and len(k) > 4:
+            return canonical
+    return ""
+
+
+def _validate_indian_pincode(raw_pin: Any, raw_state: Any = "") -> str:
+    pin = re.sub(r"\D", "", str(raw_pin or ""))
+    if not re.match(r"^[1-8]\d{5}$", pin) or len(set(pin)) == 1 or pin in _DUMMY_PINS:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid 6-digit Indian PIN code (6 digits starting with 1–8).",
+        )
+    p3 = int(pin[:3])
+    p2 = int(pin[:2])
+    allowed_states = _PIN3_ALLOWED_STATES.get(p3) or _PIN2_ALLOWED_STATES.get(p2)
+    if not allowed_states:
+        raise HTTPException(status_code=400, detail=f"PIN code {pin} is not a recognized Indian postal region.")
+    norm_state = _normalize_indian_state(raw_state)
+    if norm_state and norm_state not in allowed_states:
+        raise HTTPException(
+            status_code=400,
+            detail=f"PIN code {pin} belongs to {' / '.join(allowed_states)}, which does not match selected state ({norm_state}).",
+        )
+    return pin
+
+
+def _validate_shipping_address(addr: Dict[str, Any], fallback_phone: str = "") -> Dict[str, Any]:
+    if not isinstance(addr, dict):
+        raise HTTPException(status_code=400, detail="Complete shipping address details are required.")
+    full_name = str(addr.get("fullName") or "").strip()
+    name_letters = len(re.findall(r"[A-Za-z]", full_name))
+    if len(full_name) < 2 or name_letters < 2 or not re.match(r"^[A-Za-z\s.'-]+$", full_name):
+        raise HTTPException(status_code=400, detail="Enter recipient full name (letters only, minimum 2 characters).")
+
+    formatted_phone, phone_digits = _validate_indian_phone(addr.get("phone") or fallback_phone, required=True)
+    street1 = str(addr.get("streetLine1") or addr.get("addressLine1") or "").strip()
+    street2 = str(addr.get("streetLine2") or addr.get("addressLine2") or "").strip()
+    street_letters = len(re.findall(r"[A-Za-z]", street1))
+    unique_chars = len(set(re.sub(r"\s+", "", street1.lower())))
+    if len(street1) < 6 or street_letters < 3 or unique_chars < 3:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a complete street / house / flat address (minimum 6 characters).",
+        )
+    if len(street2) > 120:
+        raise HTTPException(status_code=400, detail="Address line 2 / landmark must be under 120 characters.")
+
+    city = str(addr.get("city") or "").strip()
+    city_letters = len(re.findall(r"[A-Za-z]", city))
+    if len(city) < 2 or city_letters < 2 or not re.match(r"^[A-Za-z][A-Za-z\s.&'-]{1,59}$", city):
+        raise HTTPException(status_code=400, detail="Enter a valid city or district name (letters only).")
+
+    state = _normalize_indian_state(addr.get("state"))
+    if not state:
+        raise HTTPException(status_code=400, detail="Please select a valid Indian state or union territory.")
+
+    pin = _validate_indian_pincode(addr.get("postalCode") or addr.get("pincode"), state)
+    return {
+        "fullName": full_name,
+        "phone": formatted_phone,
+        "phoneDigits": phone_digits,
+        "streetLine1": street1,
+        "streetLine2": street2,
+        "city": city,
+        "state": state,
+        "postalCode": pin,
+        "country": "IN",
+    }
+
+
+def _extract_optional_auth_payload(request: Request) -> Optional[Dict[str, Any]]:
+    token = request.cookies.get("vedapavitra_session")
+    if not token:
+        auth_header = request.headers.get("Authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+    if not token:
+        return None
+    return get_authenticated_user_from_token(token)
+
+
 def _normalize_phone_fields(raw_phone: str) -> tuple[str, str]:
     cleaned = str(raw_phone or "").strip()
     digits = re.sub(r"\D", "", cleaned)
@@ -791,19 +1100,18 @@ def _build_phone_order_clauses(phone: str, phone_digits: str) -> list[dict]:
 
 @app.post("/api/auth/register")
 async def register_user(request: Request, response: Response, payload: Dict[str, Any] = Body(...)):
+    _, client_ip, device_str = _extract_client_device(request)
+    _enforce_rate_limit(f"register:{client_ip}", max_requests=10, window_seconds=300)
+
     first_name = (payload.get("firstName") or "").strip()
     last_name = (payload.get("lastName") or "").strip()
-    email = (payload.get("email") or "").strip().lower()
+    email = _validate_perfect_email(payload.get("email"), required=True)
     raw_phone = (payload.get("phone") or "").strip()
-    phone, phone_digits = _normalize_phone_fields(raw_phone)
+    phone, phone_digits = _validate_indian_phone(raw_phone, required=bool(raw_phone))
     password = payload.get("password") or ""
 
-    if not email or not password or not first_name:
-        raise HTTPException(status_code=400, detail="First name, email, and password are required")
-
-    email_regex = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-    if not email_regex.match(email):
-        raise HTTPException(status_code=400, detail="Please enter a valid email address")
+    if not first_name or len(first_name) < 2 or not password:
+        raise HTTPException(status_code=400, detail="Valid first name and password are required")
 
     if len(password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters long")
@@ -821,7 +1129,6 @@ async def register_user(request: Request, response: Response, payload: Dict[str,
     new_user = {
         "id": user_id,
         "email": email,
-        "password": password,  # Readable audit view as requested by user
         "passwordHash": password_hash,
         "firstName": first_name,
         "lastName": last_name,
@@ -881,11 +1188,14 @@ async def register_user(request: Request, response: Response, payload: Dict[str,
 
 @app.post("/api/auth/login")
 async def login_user(request: Request, response: Response, payload: Dict[str, Any] = Body(...)):
+    _, req_ip, _ = _extract_client_device(request)
     email = (payload.get("email") or "").strip().lower()
     password = payload.get("password") or ""
 
     if not email or not password:
         raise HTTPException(status_code=400, detail="Email and password are required")
+
+    _enforce_rate_limit(f"login:{req_ip}:{email}", max_requests=10, window_seconds=300)
 
     user = await users_col.find_one({"email": email})
     if not user:
@@ -915,17 +1225,6 @@ async def login_user(request: Request, response: Response, payload: Dict[str, An
             is_valid = bcrypt.checkpw(password.encode("utf-8"), pwd_hash.encode("utf-8"))
         except Exception:
             is_valid = False
-
-    # Plaintext fallback check (for direct DB entries or audit password field)
-    if not is_valid and user.get("password") and user.get("password") == password:
-        is_valid = True
-
-    # Seed and demo accounts fallback
-    if not is_valid:
-        if email == "admin@vedapavitra.com" and password in ("admin123", "vedic123"):
-            is_valid = True
-        elif email == "customer@vedapavitra.com" and password in ("vedic123", "customer123", "newpassword123"):
-            is_valid = True
 
     if not is_valid:
         raise HTTPException(status_code=401, detail="Incorrect password. Please verify your credentials or reset your password.")
@@ -982,15 +1281,10 @@ async def login_user(request: Request, response: Response, payload: Dict[str, An
 
 @app.post("/api/auth/phone")
 async def phone_login_or_register(request: Request, response: Response, payload: Dict[str, Any] = Body(...)):
-    raw_phone = str(payload.get("phone") or "").strip()
-    digits = re.sub(r"\D", "", raw_phone)
-    if digits.startswith("91") and len(digits) > 10:
-        digits = digits[-10:]
+    ua, client_ip, device_str = _extract_client_device(request)
+    _enforce_rate_limit(f"phone:{client_ip}", max_requests=15, window_seconds=300)
 
-    if len(digits) != 10:
-        raise HTTPException(status_code=400, detail="Please enter a valid 10-digit mobile number")
-
-    formatted_phone = f"+91 {digits}"
+    formatted_phone, digits = _validate_indian_phone(payload.get("phone"), required=True)
     phone_regex = re.compile(f"{re.escape(digits)}$")
     user = await users_col.find_one({
         "$or": [
@@ -1004,9 +1298,13 @@ async def phone_login_or_register(request: Request, response: Response, payload:
 
     now = datetime.now(timezone.utc).isoformat()
     notify_offers = bool(payload.get("notifyOffers", True))
-    ua, client_ip, device_str = _extract_client_device(request)
 
     if user:
+        if user.get("role") in ("ADMIN", "SUPER_ADMIN"):
+            raise HTTPException(
+                status_code=403,
+                detail="Administrator accounts must sign in using email and password.",
+            )
         if user.get("status") in ("SUSPENDED", "BLOCKED"):
             raise HTTPException(
                 status_code=403,
@@ -1060,11 +1358,17 @@ async def phone_login_or_register(request: Request, response: Response, payload:
     if not first_name:
         first_name = "Devotee"
 
-    valid_email = email if (email and re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email)) else ""
+    raw_email = (payload.get("email") or "").strip()
+    valid_email = _validate_perfect_email(raw_email, required=False)
 
-    # If email already exists, link phone to that account or sign in
+    # If email already exists, link phone to customer account (never link admin accounts unverified)
     existing_email_user = await users_col.find_one({"email": valid_email}) if valid_email else None
     if existing_email_user:
+        if existing_email_user.get("role") in ("ADMIN", "SUPER_ADMIN"):
+            raise HTTPException(
+                status_code=403,
+                detail="This email belongs to an administrator account. Sign in with email and password.",
+            )
         await users_col.update_one(
             {"id": existing_email_user["id"]},
             {
@@ -1235,11 +1539,11 @@ async def logout_user(request: Request, response: Response):
 # Forgot & Reset Password API (With 6-Digit Email Verification Code)
 # ==============================================================================
 @app.post("/api/auth/forgot-password")
-async def forgot_password(payload: Dict[str, Any] = Body(...)):
+async def forgot_password(request: Request, payload: Dict[str, Any] = Body(...)):
     try:
-        email = (payload.get("email") or "").strip().lower()
-        if not email:
-            raise HTTPException(status_code=400, detail="Please provide your registered email address")
+        _, req_ip, _ = _extract_client_device(request)
+        email = _validate_perfect_email(payload.get("email"), required=True)
+        _enforce_rate_limit(f"forgot:{req_ip}:{email}", max_requests=5, window_seconds=300)
 
         user = await users_col.find_one({"email": email})
         if not user:
@@ -1248,8 +1552,8 @@ async def forgot_password(payload: Dict[str, Any] = Body(...)):
                 detail="No account exists with this email address. Please create a new account or check for typos."
             )
 
-        import random
-        code = f"{random.randint(100000, 999999)}"
+        import secrets
+        code = f"{secrets.randbelow(900000) + 100000}"
         now = datetime.now(timezone.utc)
         expires_at = (now + timedelta(minutes=15)).isoformat()
 
@@ -1258,6 +1562,7 @@ async def forgot_password(payload: Dict[str, Any] = Body(...)):
         await reset_codes_col.insert_one({
             "email": email,
             "code": code,
+            "attempts": 0,
             "expiresAt": expires_at,
             "createdAt": now.isoformat(),
         })
@@ -1288,21 +1593,34 @@ async def forgot_password(payload: Dict[str, Any] = Body(...)):
 
 
 @app.post("/api/auth/reset-password")
-async def reset_password(payload: Dict[str, Any] = Body(...)):
+async def reset_password(request: Request, payload: Dict[str, Any] = Body(...)):
     try:
-        email = (payload.get("email") or "").strip().lower()
+        _, req_ip, _ = _extract_client_device(request)
+        email = _validate_perfect_email(payload.get("email"), required=True)
         code = (payload.get("code") or "").strip()
         new_password = payload.get("newPassword") or ""
 
-        if not email or not code or not new_password:
+        _enforce_rate_limit(f"reset:{req_ip}:{email}", max_requests=10, window_seconds=300)
+
+        if not code or not new_password:
             raise HTTPException(status_code=400, detail="Email, verification code, and new password are required")
 
         if len(new_password) < 6:
             raise HTTPException(status_code=400, detail="New password must be at least 6 characters long")
 
-        record = await reset_codes_col.find_one({"email": email, "code": code})
-        if not record:
-            raise HTTPException(status_code=400, detail="Invalid verification code. Please request a new code.")
+        active_rec = await reset_codes_col.find_one({"email": email})
+        if not active_rec:
+            raise HTTPException(status_code=400, detail="Invalid or expired verification code. Please request a new code.")
+
+        if active_rec.get("code") != code:
+            attempts = int(active_rec.get("attempts") or 0) + 1
+            if attempts >= 5:
+                await reset_codes_col.delete_many({"email": email})
+                raise HTTPException(status_code=400, detail="Too many failed attempts. Please request a new verification code.")
+            await reset_codes_col.update_one({"_id": active_rec["_id"]}, {"$set": {"attempts": attempts}})
+            raise HTTPException(status_code=400, detail="Invalid verification code. Please check and try again.")
+
+        record = active_rec
 
         expires_at = datetime.fromisoformat(record["expiresAt"])
         if expires_at.tzinfo is None:
@@ -1321,10 +1639,9 @@ async def reset_password(payload: Dict[str, Any] = Body(...)):
         await users_col.update_one(
             {"email": email},
             {"$set": {
-                "password": new_password,  # Readable audit copy in DB as requested
                 "passwordHash": password_hash,
                 "updatedAt": now,
-            }}
+            }, "$unset": {"password": ""}}
         )
 
         # Clean up used code
@@ -1397,15 +1714,7 @@ async def update_user_address(request: Request, payload: Dict[str, Any] = Body(.
         raise HTTPException(status_code=404, detail="User not found")
 
     now = datetime.now(timezone.utc).isoformat()
-    new_address = {
-        "fullName": (payload.get("fullName") or "").strip(),
-        "phone": (payload.get("phone") or "").strip(),
-        "streetLine1": (payload.get("streetLine1") or "").strip(),
-        "streetLine2": (payload.get("streetLine2") or "").strip(),
-        "city": (payload.get("city") or "").strip(),
-        "state": payload.get("state") or "Uttar Pradesh",
-        "postalCode": (payload.get("postalCode") or "").strip(),
-    }
+    new_address = _validate_shipping_address(payload, fallback_phone=user.get("phone") or "")
 
     await users_col.update_one(
         {"id": user["id"]},
@@ -1560,8 +1869,6 @@ async def update_user_role(user_id: str, payload: Dict[str, Any] = Body(...), ad
                     password_ok = bcrypt.checkpw(admin_password.encode("utf-8"), pwd_hash.encode("utf-8"))
                 except Exception:
                     password_ok = False
-            if not password_ok and acting_admin.get("password") and acting_admin.get("password") == admin_password:
-                password_ok = True
 
         # Also check primary SUPER_ADMIN account in case current session is another admin/dev token
         if not password_ok:
@@ -1573,8 +1880,6 @@ async def update_user_role(user_id: str, payload: Dict[str, Any] = Body(...), ad
                         password_ok = bcrypt.checkpw(admin_password.encode("utf-8"), sa_hash.encode("utf-8"))
                     except Exception:
                         password_ok = False
-                if not password_ok and super_admin.get("password") and super_admin.get("password") == admin_password:
-                    password_ok = True
 
         if not password_ok:
             raise HTTPException(
@@ -1602,7 +1907,7 @@ async def admin_reset_user_password(user_id: str, payload: Dict[str, Any] = Body
     pwd_hash = bcrypt.hashpw(new_password.encode("utf-8"), salt).decode("utf-8")
     res = await users_col.update_one(
         {"id": user_id},
-        {"$set": {"password": new_password, "passwordHash": pwd_hash, "updatedAt": datetime.now(timezone.utc).isoformat()}}
+        {"$set": {"passwordHash": pwd_hash, "updatedAt": datetime.now(timezone.utc).isoformat()}, "$unset": {"password": ""}}
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="User not found")
@@ -3243,8 +3548,45 @@ async def get_orders(limit: int = 50, admin: Dict[str, Any] = Depends(require_ad
     return {"orders": clean_mongo_docs(orders), "total": len(orders)}
 
 
+def _is_order_owner_or_admin(order: Dict[str, Any], auth_payload: Optional[Dict[str, Any]]) -> bool:
+    if not auth_payload:
+        return False
+    if auth_payload.get("role") in ("ADMIN", "SUPER_ADMIN"):
+        return True
+    uid = auth_payload.get("id")
+    uemail = (auth_payload.get("email") or "").strip().lower()
+    if uid and order.get("userId") == uid:
+        return True
+    ord_email = (order.get("customerEmail") or order.get("email") or (order.get("shippingAddress") or {}).get("email") or "").strip().lower()
+    if uemail and ord_email and ord_email == uemail:
+        return True
+    return False
+
+
+def _redact_order_pii(order_doc: Dict[str, Any]) -> Dict[str, Any]:
+    clean = clean_mongo_doc(order_doc) or {}
+    addr = dict(clean.get("shippingAddress") or {})
+    raw_name = str(addr.get("fullName") or "").strip()
+    if raw_name:
+        addr["fullName"] = raw_name.split()[0]
+    raw_phone = str(clean.get("guestPhone") or addr.get("phone") or "").strip()
+    digits = re.sub(r"\D", "", raw_phone)
+    masked_phone = f"+91 ••••••{digits[-4:]}" if len(digits) >= 4 else ""
+    addr["streetLine1"] = ""
+    addr["streetLine2"] = ""
+    addr["addressLine1"] = ""
+    addr["addressLine2"] = ""
+    addr["phone"] = masked_phone
+    clean["shippingAddress"] = addr
+    clean["guestPhone"] = masked_phone
+    clean.pop("customerEmail", None)
+    clean.pop("email", None)
+    clean.pop("guestEmail", None)
+    return clean
+
+
 @app.get("/api/orders/track/{query}")
-async def track_order_public(query: str):
+async def track_order_public(query: str, request: Request):
     clean_q = query.strip()
     if len(clean_q) < 4:
         raise HTTPException(
@@ -3283,21 +3625,43 @@ async def track_order_public(query: str):
             detail="No consecrated order found matching this tracking reference. Please verify your Order Number or Delivery Bill ID."
         )
 
-    return {"success": True, "order": clean_mongo_doc(order)}
+    auth_payload = _extract_optional_auth_payload(request)
+    if _is_order_owner_or_admin(order, auth_payload):
+        return {"success": True, "order": clean_mongo_doc(order)}
+    return {"success": True, "order": _redact_order_pii(order)}
 
 
 @app.get("/api/orders/{order_number}")
-async def get_order_by_number(order_number: str):
+async def get_order_by_number(order_number: str, request: Request):
+    auth_payload = _extract_optional_auth_payload(request)
+    if not auth_payload:
+        raise HTTPException(status_code=401, detail="Authentication required to view order details.")
     order = await orders_col.find_one({"$or": [{"orderNumber": order_number}, {"id": order_number}]})
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+    if not _is_order_owner_or_admin(order, auth_payload):
+        raise HTTPException(status_code=403, detail="Access denied for this order.")
     return {"order": clean_mongo_doc(order)}
 
 
 @app.post("/api/checkout")
 @app.post("/api/orders")
-async def create_order(order_data: Dict[str, Any] = Body(...)):
+async def create_order(request: Request, order_data: Dict[str, Any] = Body(...)):
     order_data.pop("_id", None)
+    auth_payload = _extract_optional_auth_payload(request)
+
+    # Strictly validate contact email, phone, and Indian shipping address + PIN code
+    raw_email = order_data.get("email") or (order_data.get("shippingAddress") or {}).get("email") or (auth_payload.get("email") if auth_payload else "")
+    validated_email = _validate_perfect_email(raw_email, required=True)
+    raw_phone = order_data.get("phone") or (order_data.get("shippingAddress") or {}).get("phone") or ""
+    formatted_phone, phone_digits = _validate_indian_phone(raw_phone, required=True)
+    validated_address = _validate_shipping_address(order_data.get("shippingAddress") or {}, fallback_phone=formatted_phone)
+    validated_address["email"] = validated_email
+    order_data["email"] = validated_email
+    order_data["phone"] = formatted_phone
+    order_data["guestPhone"] = formatted_phone
+    order_data["shippingAddress"] = validated_address
+
     now = datetime.now(timezone.utc).isoformat()
     order_num = f"VP-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
 
@@ -3366,17 +3730,15 @@ async def create_order(order_data: Dict[str, Any] = Body(...)):
     order_data["status"] = order_data.get("status", "PAID")
     order_data["fulfillmentStatus"] = order_data.get("fulfillmentStatus", "PROCESSING")
 
-    # Link order to devotee account if email or userId exists
-    user_id = order_data.get("userId")
-    cust_email = (order_data.get("email") or order_data.get("shippingAddress", {}).get("email") or "").strip().lower()
-    
+    # Link order only to the authenticated devotee account (never trust unauthenticated userId spoofing)
+    cust_email = validated_email
     user = None
-    if user_id:
-        user = await users_col.find_one({"id": user_id})
-    if not user and cust_email:
-        user = await users_col.find_one({"email": cust_email})
+    if auth_payload and auth_payload.get("id"):
+        user = await users_col.find_one({"id": auth_payload["id"]})
         if user:
             order_data["userId"] = user["id"]
+    elif not auth_payload:
+        order_data.pop("userId", None)
 
     order_data["customerEmail"] = cust_email or (user.get("email") if user else "")
 
@@ -4203,9 +4565,7 @@ async def delete_blog(id_or_slug: str, admin: Dict[str, Any] = Depends(require_a
 
 @app.post("/api/newsletter")
 async def subscribe_newsletter(data: Dict[str, Any] = Body(...)):
-    email = (data.get("email") or "").strip().lower()
-    if not email or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-        raise HTTPException(status_code=400, detail="Please enter a valid email address")
+    email = _validate_perfect_email(data.get("email"), required=True)
 
     now_iso = datetime.now(timezone.utc).isoformat()
     existing = await newsletter_col.find_one({"email": email})
@@ -4273,6 +4633,13 @@ async def unsubscribe_newsletter(token: str = Query("")):
 
 @app.post("/api/inquiries")
 async def create_inquiry(inquiry_data: Dict[str, Any] = Body(...)):
+    if inquiry_data.get("email") is not None and str(inquiry_data.get("email")).strip():
+        inquiry_data["email"] = _validate_perfect_email(inquiry_data.get("email"), required=True)
+    elif str(inquiry_data.get("type") or "").upper() in ("CONTACT", "WHOLESALE"):
+        raise HTTPException(status_code=400, detail="A valid email address is required.")
+    if inquiry_data.get("phone") is not None and str(inquiry_data.get("phone")).strip():
+        fmt_phone, _ = _validate_indian_phone(inquiry_data.get("phone"), required=False)
+        inquiry_data["phone"] = fmt_phone
     inquiry_data["id"] = f"inq-{uuid.uuid4().hex[:8]}"
     inquiry_data["status"] = inquiry_data.get("status", "NEW")
     inquiry_data["createdAt"] = datetime.now(timezone.utc).isoformat()
@@ -5844,13 +6211,14 @@ async def subscribe_back_in_stock(id_or_slug: str, payload: Dict[str, Any] = Bod
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    email = (payload.get("email") or "").strip().lower()
-    phone = (payload.get("phone") or "").strip()
+    raw_email = (payload.get("email") or "").strip()
+    raw_phone = (payload.get("phone") or "").strip()
+    if not raw_email and not raw_phone:
+        raise HTTPException(status_code=400, detail="Please enter your email or WhatsApp phone number")
+    email = _validate_perfect_email(raw_email, required=False)
+    phone, _ = _validate_indian_phone(raw_phone, required=False)
     channel = (payload.get("channel") or ("WHATSAPP" if phone and not email else "EMAIL")).upper()
     variant_id = (payload.get("variantId") or ((product.get("variants") or [{}])[0].get("id")) or "").strip()
-
-    if not email and not phone:
-        raise HTTPException(status_code=400, detail="Please enter your email or WhatsApp phone number")
 
     existing = await stock_alerts_col.find_one({
         "productId": product.get("id"),

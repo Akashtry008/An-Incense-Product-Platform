@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import Link from '@/components/common/Link';
 import { Building2, Package, Award, CheckCircle2, Phone, Mail, FileText, Send, ShieldCheck } from 'lucide-react';
+import { validatePerfectEmail, validateIndianPhone } from '@/lib/validation';
 
 export default function WholesalePage() {
   const [formData, setFormData] = useState({
@@ -26,9 +27,20 @@ export default function WholesalePage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setIsSubmitting(true);
     setErrorMsg('');
 
+    const emailCheck = validatePerfectEmail(formData.email, { required: true });
+    if (!emailCheck.valid) {
+      setErrorMsg(emailCheck.error);
+      return;
+    }
+    const phoneCheck = validateIndianPhone(formData.phone, { required: true });
+    if (!phoneCheck.valid) {
+      setErrorMsg(phoneCheck.error);
+      return;
+    }
+
+    setIsSubmitting(true);
     try {
       const res = await fetch('/api/inquiries', {
         method: 'POST',
@@ -36,12 +48,14 @@ export default function WholesalePage() {
         body: JSON.stringify({
           type: 'wholesale',
           ...formData,
+          email: emailCheck.value,
+          phone: phoneCheck.digits,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to submit inquiry');
+        throw new Error(data.detail || data.error || 'Failed to submit inquiry');
       }
 
       setSubmitted(true);

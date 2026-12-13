@@ -26,15 +26,12 @@ import {
 
 export default function AdminLayout({ children }) {
   const { pathname } = useLocation();
-  const { user, openAuthModal, isCheckingAuth } = useAuth();
+  const { user, openAuthModal, isCheckingAuth, logout } = useAuth();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
-  const isLocalHost =
-    typeof window !== 'undefined' &&
-    ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
   const isAdminRole = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
 
-  // Scoped admin fetch header injector so all /api/admin/* calls carry Bearer token + dev fallback cleanly
+  // Scoped admin fetch header injector so all /api/admin/* calls carry Bearer token cleanly
   useEffect(() => {
     if (typeof window === 'undefined' || !window.fetch) return undefined;
     const origFetch = window.fetch.bind(window);
@@ -60,7 +57,28 @@ export default function AdminLayout({ children }) {
     };
   }, []);
 
-  if (!isLocalHost && !isCheckingAuth && !isAdminRole) {
+  if (isCheckingAuth) {
+    return (
+      <div
+        style={{
+          minHeight: '80vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '24px',
+          backgroundColor: '#F8F6F0',
+          color: '#6B635B',
+          fontSize: '0.95rem',
+          fontWeight: 600,
+        }}
+      >
+        Verifying Administrator Session...
+      </div>
+    );
+  }
+
+  if (!isAdminRole) {
+    const isLoggedCustomer = Boolean(user);
     return (
       <div
         style={{
@@ -74,7 +92,7 @@ export default function AdminLayout({ children }) {
       >
         <div
           style={{
-            maxWidth: '420px',
+            maxWidth: '440px',
             width: '100%',
             backgroundColor: '#FFF',
             border: '1px solid #E8DAC5',
@@ -86,19 +104,44 @@ export default function AdminLayout({ children }) {
         >
           <ShieldCheck size={38} color="#C8822A" style={{ margin: '0 auto 12px' }} />
           <h2 style={{ fontFamily: 'Georgia, serif', fontSize: '1.45rem', marginBottom: '8px', color: '#1C1917' }}>
-            Admin Access Required
+            {isLoggedCustomer ? 'Store Administrator Access Only' : 'Admin Access Required'}
           </h2>
           <p style={{ fontSize: '0.88rem', color: '#6B635B', marginBottom: '20px', lineHeight: 1.5 }}>
-            Sign in with your VedaPavitra Administrator account to manage orders, inventory, promotions, and content.
+            {isLoggedCustomer
+              ? `You are currently signed in as a customer (${user.email || user.phone || 'Devotee'}). Customer accounts cannot access the Admin Console.`
+              : 'Sign in with your VedaPavitra Administrator account to manage orders, inventory, promotions, and content.'}
           </p>
-          <button
-            type="button"
-            onClick={() => openAuthModal({ mode: 'email-login', redirectTo: pathname })}
-            className="btn btn-primary"
-            style={{ width: '100%', padding: '11px' }}
-          >
-            Sign In as Administrator
-          </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {isLoggedCustomer ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  await logout();
+                  openAuthModal({ mode: 'email-login', redirectTo: pathname });
+                }}
+                className="btn btn-primary"
+                style={{ width: '100%', padding: '11px' }}
+              >
+                Sign Out &amp; Sign In as Admin
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openAuthModal({ mode: 'email-login', redirectTo: pathname })}
+                className="btn btn-primary"
+                style={{ width: '100%', padding: '11px' }}
+              >
+                Sign In as Administrator
+              </button>
+            )}
+            <Link
+              href="/"
+              className="btn btn-secondary"
+              style={{ width: '100%', padding: '10px', textDecoration: 'none' }}
+            >
+              Return to Storefront
+            </Link>
+          </div>
         </div>
       </div>
     );

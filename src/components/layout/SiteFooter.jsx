@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Link from '@/components/common/Link';
 import { Send, Heart, ShieldCheck, Truck, RefreshCw, CheckCircle2, Phone, Mail, MapPin, Lock } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
+import { validatePerfectEmail } from '@/lib/validation';
 import InfiniteMarquee from '@/components/storefront/InfiniteMarquee';
 import FooterWaveLining from './FooterWaveLining';
 
@@ -38,25 +39,28 @@ export default function SiteFooter() {
 
   const handleNewsletter = async (e) => {
     e.preventDefault();
-    if (!email.trim()) return;
+    const emailCheck = validatePerfectEmail(email, { required: true });
+    if (!emailCheck.valid) {
+      showToast(emailCheck.error || 'Please enter a valid email address.', 'error');
+      return;
+    }
 
     setIsSubscribing(true);
     try {
       const res = await fetch('/api/newsletter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: emailCheck.value }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         showToast(data.message || 'Welcome to the VedaPavitra Community! Use coupon VEDIC10 for 10% off.', 'success');
         setEmail('');
       } else {
         showToast(data.detail || data.error?.message || 'Subscription failed', 'error');
       }
     } catch {
-      showToast('Welcome to the VedaPavitra Spiritual Circle! Use coupon VEDIC10 for 10% off.', 'success');
-      setEmail('');
+      showToast('Unable to reach server. Please try again in a moment.', 'error');
     } finally {
       setIsSubscribing(false);
     }

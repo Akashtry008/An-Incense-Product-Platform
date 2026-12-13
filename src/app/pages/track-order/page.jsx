@@ -446,8 +446,12 @@ export default function TrackOrderPage() {
                   <strong style={{ fontSize: '1rem', color: '#1C1917', display: 'block', marginBottom: '4px' }}>
                     {order.shippingAddress?.fullName || 'Valued Devotee'}
                   </strong>
-                  {order.shippingAddress?.addressLine1}<br />
-                  {order.shippingAddress?.addressLine2 && <>{order.shippingAddress?.addressLine2}<br /></>}
+                  {(order.shippingAddress?.streetLine1 || order.shippingAddress?.addressLine1) && (
+                    <>{order.shippingAddress?.streetLine1 || order.shippingAddress?.addressLine1}<br /></>
+                  )}
+                  {(order.shippingAddress?.streetLine2 || order.shippingAddress?.addressLine2) && (
+                    <>{order.shippingAddress?.streetLine2 || order.shippingAddress?.addressLine2}<br /></>
+                  )}
                   <strong>
                     {order.shippingAddress?.city}, {order.shippingAddress?.state} - {order.shippingAddress?.postalCode}
                   </strong><br />
@@ -824,8 +828,12 @@ export default function TrackOrderPage() {
                       {order.shippingAddress?.fullName}
                     </div>
                     <div style={{ fontSize: '0.85rem', color: '#1C1917', lineHeight: 1.45, marginTop: '2px' }}>
-                      {order.shippingAddress?.addressLine1}<br />
-                      {order.shippingAddress?.addressLine2 && <>{order.shippingAddress?.addressLine2}<br /></>}
+                      {(order.shippingAddress?.streetLine1 || order.shippingAddress?.addressLine1) && (
+                        <>{order.shippingAddress?.streetLine1 || order.shippingAddress?.addressLine1}<br /></>
+                      )}
+                      {(order.shippingAddress?.streetLine2 || order.shippingAddress?.addressLine2) && (
+                        <>{order.shippingAddress?.streetLine2 || order.shippingAddress?.addressLine2}<br /></>
+                      )}
                       <strong>
                         {order.shippingAddress?.city}, {order.shippingAddress?.state} - {order.shippingAddress?.postalCode}
                       </strong><br />

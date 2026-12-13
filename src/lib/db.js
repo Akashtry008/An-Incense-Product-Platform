@@ -990,8 +990,6 @@ export const db = {
         ctaText: 'Bring Akhand Diya Home — ₹499',
         productId: 'prod-solid-brass-diya',
         variantId: 'var-bd-01',
-        showTempleBell: true,
-        bellTooltip: 'Click to ring sacred temple bell (घण्टा नाद)',
       },
       settings: state.settings || {},
     };
@@ -1043,8 +1041,6 @@ export const db = {
       ctaText: 'Bring Akhand Diya Home — ₹499',
       productId: 'prod-solid-brass-diya',
       variantId: 'var-bd-01',
-      showTempleBell: true,
-      bellTooltip: 'Click to ring sacred temple bell (घण्टा नाद)',
     };
   },
 
