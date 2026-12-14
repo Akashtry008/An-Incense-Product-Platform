@@ -3644,6 +3644,93 @@ async def get_order_by_number(order_number: str, request: Request):
     return {"order": clean_mongo_doc(order)}
 
 
+async def _reprice_direct_order_items(raw_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Recompute all directly-submitted order item prices authoritatively from MongoDB."""
+    ID_ALIASES = {
+        "prod-cow-ghee-havan-cups": "prod-havan-cups",
+        "prod-loban-dhoop": "prod-charcoal-dhoop",
+        "prod-kannauj-attar": "prod-kannauj-gulab-attar",
+        "prod-gangajal-brass-lota": "prod-solid-brass-diya",
+    }
+    repriced: List[Dict[str, Any]] = []
+    for raw in (raw_items or [])[:50]:
+        if not isinstance(raw, dict):
+            continue
+        # Skip client-injected free gifts; qualified gifts are added server-side from offer/tier rules
+        if raw.get("isGiftItem") or raw.get("isAutomatedGift"):
+            continue
+
+        qty = max(1, min(99, int(raw.get("quantity") or 1)))
+
+        # 1. Fixed-price Permanent Bundle Offer
+        if raw.get("isPureCombo") and raw.get("permanentOfferId"):
+            offer = await permanent_offers_col.find_one({"id": str(raw["permanentOfferId"])})
+            if not offer or offer.get("isEnabled") is False:
+                raise HTTPException(status_code=400, detail="Selected bundle offer is no longer available.")
+            req_count = max(1, int(offer.get("requiredCount") or 3))
+            combo_items = raw.get("comboItems") or []
+            if len(combo_items) != req_count:
+                raise HTTPException(status_code=400, detail=f"Bundle requires exactly {req_count} qualifying items.")
+            bundle_price = max(1.0, float(offer.get("bundlePrice") or 999))
+            item_copy = dict(raw)
+            item_copy["quantity"] = qty
+            item_copy["price"] = bundle_price
+            item_copy["total"] = round(bundle_price * qty, 2)
+            if isinstance(item_copy.get("variant"), dict):
+                item_copy["variant"] = {**item_copy["variant"], "price": bundle_price}
+            repriced.append(item_copy)
+            continue
+
+        # 2. Standard / Subscription Product Item
+        raw_pid = raw.get("productId") or (raw.get("product") or {}).get("id")
+        if not raw_pid:
+            raise HTTPException(status_code=400, detail="Invalid order item: missing product reference.")
+        canonical_id = ID_ALIASES.get(str(raw_pid), str(raw_pid))
+        product = await products_col.find_one({"$or": [{"id": canonical_id}, {"slug": canonical_id}]})
+        if not product:
+            raise HTTPException(status_code=404, detail=f"Product '{raw_pid}' no longer exists in catalog.")
+
+        variants = product.get("variants") or []
+        req_vid = raw.get("variantId") or (raw.get("variant") or {}).get("id")
+        variant = next((v for v in variants if v.get("id") == req_vid), None) or (variants[0] if variants else None)
+        base_price = float(variant.get("price", product.get("price", 299)) if variant else product.get("price", 299))
+        is_sub = bool(raw.get("isSubscription") or str(raw.get("purchaseType") or "").upper() == "SUBSCRIPTION")
+        unit_price = max(1.0, float(round(base_price * 0.85))) if is_sub else base_price
+
+        image = (
+            (product.get("images") or [{}])[0].get("url")
+            or raw.get("image")
+            or "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=600&q=80"
+        )
+        repriced.append({
+            "id": raw.get("id") or f"itm-{uuid.uuid4().hex[:8]}",
+            "productId": product.get("id"),
+            "variantId": variant.get("id") if variant else None,
+            "title": product.get("title"),
+            "variantTitle": (variant.get("title") if variant else None) or raw.get("variantTitle") or "Standard Pack",
+            "price": unit_price,
+            "image": image,
+            "quantity": qty,
+            "total": round(unit_price * qty, 2),
+            "purchaseType": "SUBSCRIPTION" if is_sub else "ONE_TIME",
+            "isSubscription": is_sub,
+            "cadenceDays": int(raw.get("cadenceDays") or 30) if is_sub else None,
+            "product": {
+                "id": product.get("id"),
+                "slug": product.get("slug"),
+                "title": product.get("title"),
+                "images": [{"url": image}],
+            },
+            "variant": {
+                "id": variant.get("id") if variant else None,
+                "title": (variant.get("title") if variant else None) or "Standard Pack",
+                "price": unit_price,
+                "image": image,
+            },
+        })
+    return repriced
+
+
 @app.post("/api/checkout")
 @app.post("/api/orders")
 async def create_order(request: Request, order_data: Dict[str, Any] = Body(...)):
@@ -3665,8 +3752,9 @@ async def create_order(request: Request, order_data: Dict[str, Any] = Body(...))
     now = datetime.now(timezone.utc).isoformat()
     order_num = f"VP-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
 
-    # If items missing or empty, resolve from cart in MongoDB
+    # If items missing or empty, resolve from cart in MongoDB; otherwise reprice every direct item server-side
     resolved_cart = None
+    tiers = await get_automated_tiers()
     if not order_data.get("items") or len(order_data.get("items", [])) == 0:
         cart = None
         if order_data.get("cartId"):
@@ -3686,7 +3774,6 @@ async def create_order(request: Request, order_data: Dict[str, Any] = Body(...))
                     detail="Free promotional gifts cannot be ordered without purchasing the qualifying offer products.",
                 )
             cart["items"] = sanitized_items
-            tiers = await get_automated_tiers()
             order_data["items"] = sanitized_items
             coupon = None
             if cart.get("couponCode"):
@@ -3698,6 +3785,21 @@ async def create_order(request: Request, order_data: Dict[str, Any] = Body(...))
             order_data["total"] = totals["grandTotal"]
             order_data["appliedCoupon"] = cart.get("couponCode")
             resolved_cart = cart
+    else:
+        repriced_items = await _reprice_direct_order_items(order_data.get("items") or [])
+        reconciled_items, _ = reconcile_automated_gifts_with_tiers(repriced_items, tiers)
+        req_coupon_code = (order_data.get("appliedCoupon") or order_data.get("couponCode") or "").strip().upper()
+        coupon = None
+        if req_coupon_code:
+            coupon = await coupons_col.find_one({"code": req_coupon_code, "isActive": True})
+        synthetic_cart = {"items": reconciled_items, "couponCode": coupon.get("code") if coupon else None}
+        totals = compute_cart_totals(synthetic_cart, coupon, automated_tiers=tiers)
+        order_data["items"] = reconciled_items
+        order_data["subtotal"] = totals["subtotal"]
+        order_data["discountTotal"] = totals["discountTotal"]
+        order_data["shippingTotal"] = totals["shippingTotal"]
+        order_data["total"] = totals["grandTotal"]
+        order_data["appliedCoupon"] = coupon.get("code") if coupon else None
 
     # Strictly enforce that an order must contain qualifying paid items (prevents ordering only ₹0 free gifts)
     sanitized_order_items, _ = sanitize_cart_items(order_data.get("items") or [])

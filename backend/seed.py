@@ -3,7 +3,9 @@ import json
 from database import get_sync_db
 
 def seed_database():
-    store_json_path = os.path.join(os.path.dirname(__file__), "..", "data", "store.json")
+    local_store_path = os.path.join(os.path.dirname(__file__), "store.json")
+    repo_store_path = os.path.join(os.path.dirname(__file__), "..", "data", "store.json")
+    store_json_path = local_store_path if os.path.exists(local_store_path) else repo_store_path
     if not os.path.exists(store_json_path):
         print(f"Error: {store_json_path} does not exist.")
         return
