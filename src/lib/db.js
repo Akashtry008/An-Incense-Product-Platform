@@ -317,7 +317,7 @@ export const db = {
       }
     } else {
       const variant = item.variant;
-      if (variant.stockQuantity < quantity) {
+      if (variant && typeof variant.stockQuantity === 'number' && variant.stockQuantity < quantity) {
         throw new Error(`Only ${variant.stockQuantity} items in stock`);
       }
       item.quantity = quantity;
@@ -327,6 +327,10 @@ export const db = {
     this.reconcileAutomaticOffers(cart);
     saveState();
     return cart;
+  },
+
+  updateCartItem(cartId, itemId, quantity) {
+    return this.updateCartItemQty(cartId, itemId, quantity);
   },
 
   removeCartItem(cartId, itemId) {
