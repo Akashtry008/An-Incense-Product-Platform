@@ -4,11 +4,11 @@
   "rewrites": [
     {
       "source": "/api/:match*",
-      "destination": "https://a-sacred-perfume-platform.onrender.com/api/:match*"
+      "destination": "https://an-incense-product-platform.onrender.com/api/:match*"
     },
     {
       "source": "/uploads/:match*",
-      "destination": "https://a-sacred-perfume-platform.onrender.com/uploads/:match*"
+      "destination": "https://an-incense-product-platform.onrender.com/uploads/:match*"
     },
     {
       "source": "/((?!api|uploads|assets|favicon.ico|robots.txt|sitemap.xml).*)",
