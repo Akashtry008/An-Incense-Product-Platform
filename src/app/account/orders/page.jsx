@@ -8,10 +8,15 @@ export default function AccountOrdersPage() {
   const [orders, setOrders] = useState(() => db.getOrders() || []);
 
   useEffect(() => {
-    fetch('/api/orders')
-      .then((r) => r.json())
+    const token = typeof window !== 'undefined' ? localStorage.getItem('vedapavitra_token') : null;
+    if (!token) return;
+    fetch('/api/orders', {
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data.orders && Array.isArray(data.orders)) {
+        if (data?.orders && Array.isArray(data.orders)) {
           setOrders(data.orders);
         }
       })
